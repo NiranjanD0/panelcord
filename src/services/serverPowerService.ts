@@ -227,7 +227,7 @@ export class ServerPowerService {
       };
     }
 
-    let phase: "precheck" | "dispatch" = "precheck";
+    const dispatchTracker = { phase: "precheck" as "precheck" | "dispatch" };
     let previousState: string | undefined;
 
     try {
@@ -249,7 +249,7 @@ export class ServerPowerService {
           }
 
           // 2. Dispatch non-idempotent power signal (never retried automatically)
-          phase = "dispatch";
+          dispatchTracker.phase = "dispatch";
           await client.servers.sendPowerSignal(mapping.pterodactylServerId, signal);
 
           logger.info(
@@ -279,7 +279,7 @@ export class ServerPowerService {
       // know whether Pterodactyl received and applied it; report ambiguous outcome clearly
       // and NEVER automatically retry.
       if (
-        phase === "dispatch" &&
+        dispatchTracker.phase === "dispatch" &&
         (error instanceof PterodactylTimeoutError ||
           error instanceof PterodactylNetworkError ||
           (error instanceof PterodactylServerError && error.statusCode === 504))

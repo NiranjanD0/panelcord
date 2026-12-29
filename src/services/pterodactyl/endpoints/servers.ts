@@ -27,7 +27,6 @@ export function validateServerItem(
   ) {
     throw new PterodactylInvalidResponseError(
       'Expected a Fractal item with object "server" and valid attributes in server response.',
-      item,
     );
   }
 
@@ -248,7 +247,6 @@ export class ServersEndpoint {
     ) {
       throw new PterodactylInvalidResponseError(
         'Expected a Fractal "list" response from GET /api/client.',
-        response,
       );
     }
   }
@@ -266,7 +264,6 @@ export class ServersEndpoint {
     ) {
       throw new PterodactylInvalidResponseError(
         'Expected a Fractal item with object "stats" from GET /api/client/servers/{server}/resources.',
-        response,
       );
     }
 

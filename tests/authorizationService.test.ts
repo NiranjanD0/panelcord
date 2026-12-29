@@ -156,12 +156,16 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.SERVER_POWER_START,
           PERMISSION_ACTIONS.SERVER_POWER_STOP,
           PERMISSION_ACTIONS.SERVER_POWER_RESTART,
+          PERMISSION_ACTIONS.DASHBOARD_VIEW,
+          PERMISSION_ACTIONS.DASHBOARD_REFRESH,
+          PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
         ].sort(),
       );
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.SERVER_POWER_KILL);
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.PANEL_MANAGE);
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.PERMISSIONS_MANAGE);
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.AUDIT_MANAGE);
+      expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.DASHBOARD_MANAGE);
 
       const viewerSummary = await authService.inspectEffectivePermissions({
         guildId: GUILD_A,
@@ -175,6 +179,9 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.SERVER_INFO,
           PERMISSION_ACTIONS.SERVER_STATUS,
           PERMISSION_ACTIONS.SERVER_RESOURCES,
+          PERMISSION_ACTIONS.DASHBOARD_VIEW,
+          PERMISSION_ACTIONS.DASHBOARD_REFRESH,
+          PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
         ].sort(),
       );
     });
@@ -293,6 +300,33 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
       );
       expect(deniedAdmin.allowed).toBe(false);
       expect(deniedAdmin.source).toBe("guild_explicit_deny");
+
+      // Regression (Phase 03.6 Section 2): guild-wide explicit DENY overrides even server-specific explicit GRANT
+      await authService.setPermissionOverride({
+        guildId: GUILD_A,
+        actorId: OWNER_ID,
+        context: ownerCtx(),
+        targetType: "ROLE",
+        targetId: ROLE_VIEWER,
+        action: PERMISSION_ACTIONS.SERVER_POWER_RESTART,
+        effect: "GRANT",
+        serverMappingId: SRV_1,
+      });
+      await authService.setPermissionOverride({
+        guildId: GUILD_A,
+        actorId: OWNER_ID,
+        context: ownerCtx(),
+        targetType: "USER",
+        targetId: VIEWER_ID,
+        action: PERMISSION_ACTIONS.SERVER_POWER_RESTART,
+        effect: "DENY",
+      });
+      const deniedAcrossScopes = await authService.authorize(
+        { guildId: GUILD_A, userId: VIEWER_ID, roleIds: [ROLE_VIEWER], serverMappingId: SRV_1 },
+        PERMISSION_ACTIONS.SERVER_POWER_RESTART,
+      );
+      expect(deniedAcrossScopes.allowed).toBe(false);
+      expect(deniedAcrossScopes.source).toBe("guild_explicit_deny");
     });
 
     it("evaluates server-specific role assignments strictly on that server and prevents cross-guild access", async () => {

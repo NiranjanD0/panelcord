@@ -289,7 +289,7 @@ describe("End-to-End Integration Workflows (Task 02.7)", () => {
         conn.id,
         async (client: PterodactylClient) => {
           const discoveryService = new ServerDiscoveryService(client);
-          return discoveryService.discoverServers({ pageSize: 1, maxPages: 5 });
+          return discoveryService.discoverServers({ maxPages: 5 });
         },
       );
 
@@ -299,13 +299,13 @@ describe("End-to-End Integration Workflows (Task 02.7)", () => {
       expect(result.pagesFetched).toBe(2);
 
       // Verify server 1 (owner)
-      const srv1 = result.servers[0];
+      const srv1 = result.servers[0]!;
       expect(srv1.identifier).toBe("srv01");
       expect(srv1.isOwner).toBe(true);
       expect(srv1.permissions).toEqual(["*"]);
 
       // Verify server 2 (subuser)
-      const srv2 = result.servers[1];
+      const srv2 = result.servers[1]!;
       expect(srv2.identifier).toBe("srv02");
       expect(srv2.isOwner).toBe(false);
       expect(srv2.permissions).toEqual(["control.start", "control.stop"]);

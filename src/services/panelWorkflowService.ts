@@ -41,7 +41,7 @@ import { logger } from "../utils/logger.js";
 
 export const connectModalSchema = z.object({
   name: z
-    .string({ required_error: "Connection name is required." })
+    .string({ error: "Connection name is required." })
     .trim()
     .min(1, "Connection name cannot be empty.")
     .max(64, "Connection name must be at most 64 characters.")
@@ -50,13 +50,10 @@ export const connectModalSchema = z.object({
       "Connection name can only contain letters, numbers, hyphens, underscores, and spaces.",
     ),
   panelUrl: z
-    .string({ required_error: "Panel URL is required." })
+    .string({ error: "Panel URL is required." })
     .trim()
     .min(1, "Panel URL cannot be empty."),
-  apiKey: z
-    .string({ required_error: "API key is required." })
-    .trim()
-    .min(1, "API key cannot be empty."),
+  apiKey: z.string({ error: "API key is required." }).trim().min(1, "API key cannot be empty."),
 });
 
 export interface PanelWorkflowServiceOptions {
@@ -218,7 +215,7 @@ export class PanelWorkflowService {
     });
 
     if (!parseResult.success) {
-      const errorMsg = parseResult.error.errors[0]?.message ?? "Invalid form input.";
+      const errorMsg = parseResult.error.issues[0]?.message ?? "Invalid form input.";
       await safeReply(interaction, createErrorPayload(`❌ ${errorMsg}`, true));
       return;
     }
@@ -977,7 +974,11 @@ export function registerPanelInteractions(
 
   dispatcher.registerButton({
     customId: /^panel_disconnect_(?<action>confirm|cancel):(?<connectionId>[a-zA-Z0-9_-]+)$/,
-    execute: (interaction, params) => workflowService.handleDisconnectButton(interaction, params),
+    execute: (interaction, params) =>
+      workflowService.handleDisconnectButton(interaction, {
+        action: params?.action,
+        connectionId: params?.connectionId,
+      }),
   });
 }
 

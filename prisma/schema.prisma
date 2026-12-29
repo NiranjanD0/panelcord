@@ -46,6 +46,7 @@ model ServerMapping {
   panelConnection      PanelConnection       @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
   roleAssignments      GuildRoleAssignment[]
   permissionOverrides  PermissionOverride[]
+  dashboards           Dashboard[]
 
   @@unique([id, guildId])
   @@unique([panelConnectionId, pterodactylServerId])
@@ -186,4 +187,44 @@ model AuditEvent {
   @@index([guildId, action])
   @@index([guildId, outcome])
   @@map("audit_events")
+}
+
+/// Lifecycle state of a persistent interactive Discord dashboard.
+enum DashboardStatus {
+  ACTIVE
+  UNAVAILABLE
+  STALE
+  NEEDS_RECOVERY
+}
+
+/// Persistent interactive Discord dashboard bound to a guild, channel/message,
+/// and optionally a guild-owned ServerMapping. Never stores API credentials.
+model Dashboard {
+  id                   String          @id @default(uuid())
+  guildId              String          @map("guild_id")
+  name                 String
+  channelId            String          @map("channel_id")
+  messageId            String?         @map("message_id")
+  createdChannel       Boolean         @default(false) @map("created_channel")
+  serverMappingId      String?         @map("server_mapping_id")
+  allowedRoleIds       String[]        @default([]) @map("allowed_role_ids")
+  allowServerSelection Boolean         @default(false) @map("allow_server_selection")
+  isPrivateChannel     Boolean         @default(false) @map("is_private_channel")
+  status               DashboardStatus @default(ACTIVE)
+  statusReason         String?         @map("status_reason")
+  lastContentHash      String?         @map("last_content_hash")
+  lastObservedAt       DateTime?       @map("last_observed_at")
+  lastRefreshedAt      DateTime?       @map("last_refreshed_at")
+  createdBy            String          @map("created_by")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+
+  serverMapping ServerMapping? @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: SetNull)
+
+  @@unique([guildId, name])
+  @@unique([channelId, messageId])
+  @@index([guildId])
+  @@index([guildId, serverMappingId])
+  @@index([channelId])
+  @@map("dashboards")
 }

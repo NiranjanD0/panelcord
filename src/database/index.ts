@@ -1,6 +1,6 @@
 import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "./generated/client.ts";
+import { PrismaClient } from "./generated/client.js";
 import { env } from "../config/env.js";
 import { logger } from "../utils/logger.js";
 

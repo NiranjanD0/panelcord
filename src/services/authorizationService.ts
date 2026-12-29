@@ -1,6 +1,6 @@
 import { PermissionFlagsBits, type BaseInteraction } from "discord.js";
 import { prisma as defaultPrisma } from "../database/index.js";
-import type { PrismaClient } from "../database/generated/client.ts";
+import type { PrismaClient } from "../database/generated/client.js";
 import { logger } from "../utils/logger.js";
 import {
   PERMISSION_ACTIONS,
@@ -442,38 +442,28 @@ export function evaluatePermissionDecision(
     };
   }
 
-  // 2 & 3. Server-specific overrides take precedence over guild-wide rules
-  if (targetServerId) {
-    const serverOverride = findMatchingOverrideEffect(
-      snapshot.permissionOverrides,
-      context.userId,
-      roleSet,
+  // 2. Applicable explicit denials (server-specific or guild-wide) ALWAYS override ordinary grants
+  const serverOverride = targetServerId
+    ? findMatchingOverrideEffect(
+        snapshot.permissionOverrides,
+        context.userId,
+        roleSet,
+        action,
+        targetServerId,
+      )
+    : null;
+
+  if (serverOverride === "DENY") {
+    return {
+      allowed: false,
       action,
-      targetServerId,
-    );
-    if (serverOverride === "DENY") {
-      return {
-        allowed: false,
-        action,
-        source: "server_explicit_deny",
-        effectiveLevel,
-        reason: "Denied by an explicit server-specific permission denial.",
-        rbacInitialized: true,
-      };
-    }
-    if (serverOverride === "GRANT") {
-      return {
-        allowed: true,
-        action,
-        source: "server_explicit_grant",
-        effectiveLevel,
-        reason: "Allowed by an explicit server-specific permission grant.",
-        rbacInitialized: true,
-      };
-    }
+      source: "server_explicit_deny",
+      effectiveLevel,
+      reason: "Denied by an explicit server-specific permission denial.",
+      rbacInitialized: true,
+    };
   }
 
-  // 4. Guild-wide explicit DENY overrides role defaults and guild grants
   const guildOverride = findMatchingOverrideEffect(
     snapshot.permissionOverrides,
     context.userId,
@@ -481,6 +471,7 @@ export function evaluatePermissionDecision(
     action,
     GUILD_SCOPE_KEY,
   );
+
   if (guildOverride === "DENY") {
     return {
       allowed: false,
@@ -492,7 +483,19 @@ export function evaluatePermissionDecision(
     };
   }
 
-  // 5. Server-specific role assignment
+  // 3. Server-specific explicit GRANT
+  if (serverOverride === "GRANT") {
+    return {
+      allowed: true,
+      action,
+      source: "server_explicit_grant",
+      effectiveLevel,
+      reason: "Allowed by an explicit server-specific permission grant.",
+      rbacInitialized: true,
+    };
+  }
+
+  // 4. Server-specific role assignment
   if (serverRoleLevel && levelIncludesAction(serverRoleLevel, action)) {
     return {
       allowed: true,

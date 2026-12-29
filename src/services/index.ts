@@ -1,9 +1,11 @@
-export * from "./botInfoService.js";
+export { BotInfoService, formatUptime as formatBotUptime, type BotInfo } from "./botInfoService.js";
 export * from "./permissions/types.js";
 export * from "./authorizationService.js";
 export * from "./auditService.js";
 export * from "./permissionWorkflowService.js";
 export * from "./auditWorkflowService.js";
+export * from "./dashboardService.js";
+export * from "./dashboardWorkflowService.js";
 export * from "./panelWorkflowService.js";
 export * from "./serverMappingService.js";
 export * from "./serverPowerService.js";

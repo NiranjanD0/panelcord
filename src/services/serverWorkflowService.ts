@@ -2429,23 +2429,24 @@ export class ServerWorkflowService {
       });
 
       const outcome: AuditOutcome =
-        result.status === "accepted"
+        result.outcome === "accepted"
           ? "ACCEPTED"
-          : result.status === "uncertain"
+          : result.outcome === "uncertain"
             ? "UNCERTAIN"
-            : result.status === "insufficient_permissions" ||
-                result.status === "blocked_lifecycle" ||
-                result.status === "incompatible_state" ||
-                result.status === "conflict"
+            : result.outcome === "insufficient_permissions" ||
+                result.outcome === "blocked_lifecycle" ||
+                result.outcome === "incompatible_state" ||
+                result.outcome === "conflict" ||
+                result.outcome === "confirmation_required"
               ? "REJECTED"
               : "FAILED";
 
       await this.auditService.finalizeOutcome(intent.id, guildId, {
         outcome,
-        failureReason: result.status === "accepted" ? null : result.message,
+        failureReason: result.outcome === "accepted" ? null : result.message,
         metadata: {
-          reasonCode: result.status,
-          precheckState: result.currentState ?? "unknown",
+          reasonCode: result.outcome,
+          precheckState: result.previousState ?? "unknown",
         },
       });
 
@@ -2785,10 +2786,10 @@ export class ServerWorkflowService {
     }
 
     if (result.outcome === "already_in_state") {
-      return createInfoPayload(result.message, true);
+      return { content: createInfoPayload(result.message, true).content };
     }
 
-    return createErrorPayload(`❌ ${result.message}`, true);
+    return { content: createErrorPayload(`❌ ${result.message}`, true).content };
   }
 
   private formatServerStateLabel(

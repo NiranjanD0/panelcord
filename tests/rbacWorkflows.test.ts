@@ -210,10 +210,10 @@ describe("Phase 03.5 RBAC & Audit Discord Workflows", () => {
         currentState: "running",
       }),
       executePowerAction: vi.fn().mockResolvedValue({
-        status: "accepted",
+        outcome: "accepted",
         signal: "start",
         mapping: mapping1,
-        currentState: "offline",
+        previousState: "offline",
         message: "Accepted",
       }),
     } as unknown as ServerPowerService;

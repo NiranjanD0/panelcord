@@ -264,7 +264,8 @@ describe("ServerMappingService (Phase 03.3)", () => {
   });
 
   it("handles concurrent duplicate insertion race (P2002) safely as skipped", async () => {
-    vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+    const createMock = mockPrisma.serverMapping.create as unknown as ReturnType<typeof vi.fn>;
+    createMock.mockImplementationOnce(async () => {
       // Simulate concurrent transaction committing srv_race right before our insert
       const now = new Date();
       mappings.set("concurrent-id", {
@@ -390,7 +391,8 @@ describe("ServerMappingService (Phase 03.3)", () => {
   });
 
   it("distinguishes UUID P2002 conflict from concurrent same-server duplicate without masking", async () => {
-    vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+    const createMock = mockPrisma.serverMapping.create as unknown as ReturnType<typeof vi.fn>;
+    createMock.mockImplementationOnce(async () => {
       const err = new Error("Unique constraint failed on pterodactyl_uuid");
       (err as unknown as { code: string }).code = "P2002";
       throw err;
@@ -408,7 +410,8 @@ describe("ServerMappingService (Phase 03.3)", () => {
   });
 
   it("throws PanelConnectionNotFoundError cleanly when panel is concurrently deleted mid-link (P2003)", async () => {
-    vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+    const createMock = mockPrisma.serverMapping.create as unknown as ReturnType<typeof vi.fn>;
+    createMock.mockImplementationOnce(async () => {
       const err = new Error("Foreign key constraint failed");
       (err as unknown as { code: string }).code = "P2003";
       throw err;

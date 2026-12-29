@@ -6,6 +6,7 @@ import { ExtendedClient } from "./lib/client.js";
 import { loadCommands } from "./lib/commandLoader.js";
 import { loadEvents } from "./lib/eventLoader.js";
 import { sharedAuditService } from "./services/auditService.js";
+import { sharedDashboardService } from "./services/dashboardService.js";
 
 async function main(): Promise<void> {
   logger.info({ nodeEnv: env.NODE_ENV, logLevel: env.LOG_LEVEL }, "Starting PanelCord bot...");
@@ -22,6 +23,7 @@ async function main(): Promise<void> {
 
   // Initialize Discord Client
   const client = new ExtendedClient();
+  sharedDashboardService.setClient(client);
 
   // Wire Discord audit channel resolver for non-blocking audit embed delivery
   sharedAuditService.setChannelResolver(async (guildId, channelId) => {

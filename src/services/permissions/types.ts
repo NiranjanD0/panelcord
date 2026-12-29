@@ -28,6 +28,10 @@ export const PERMISSION_ACTIONS = {
   PERMISSIONS_MANAGE: "permissions.manage",
   AUDIT_VIEW: "audit.view",
   AUDIT_MANAGE: "audit.manage",
+  DASHBOARD_MANAGE: "dashboard.manage",
+  DASHBOARD_VIEW: "dashboard.view",
+  DASHBOARD_REFRESH: "dashboard.refresh",
+  DASHBOARD_SELECT_SERVER: "dashboard.select_server",
 } as const;
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[keyof typeof PERMISSION_ACTIONS];
@@ -37,7 +41,7 @@ export type PermissionOverrideEffect = "GRANT" | "DENY";
 
 export interface PermissionDefinition {
   readonly action: PermissionAction;
-  readonly category: "panel" | "server" | "power" | "permissions" | "audit";
+  readonly category: "panel" | "server" | "power" | "permissions" | "audit" | "dashboard";
   readonly description: string;
   readonly sensitive: boolean;
   readonly defaultLevels: readonly PanelCordPermissionLevel[];
@@ -169,6 +173,34 @@ export const PERMISSION_REGISTRY: Record<PermissionAction, PermissionDefinition>
     description: "Configure audit channels and retention policy",
     sensitive: true,
     defaultLevels: ["ADMIN"],
+  },
+  [PERMISSION_ACTIONS.DASHBOARD_MANAGE]: {
+    action: PERMISSION_ACTIONS.DASHBOARD_MANAGE,
+    category: "dashboard",
+    description: "Create, configure and remove persistent interactive dashboards",
+    sensitive: true,
+    defaultLevels: ["ADMIN"],
+  },
+  [PERMISSION_ACTIONS.DASHBOARD_VIEW]: {
+    action: PERMISSION_ACTIONS.DASHBOARD_VIEW,
+    category: "dashboard",
+    description: "List persistent dashboards and view dashboard settings",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
+  },
+  [PERMISSION_ACTIONS.DASHBOARD_REFRESH]: {
+    action: PERMISSION_ACTIONS.DASHBOARD_REFRESH,
+    category: "dashboard",
+    description: "Trigger manual refreshes on authorized dashboards",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
+  },
+  [PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER]: {
+    action: PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
+    category: "dashboard",
+    description: "Switch displayed servers on interactive dashboards",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
   },
 };
 

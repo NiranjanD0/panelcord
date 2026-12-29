@@ -1,5 +1,5 @@
 import { prisma as defaultPrisma } from "../database/index.js";
-import type { PrismaClient } from "../database/generated/client.ts";
+import type { PrismaClient } from "../database/generated/client.js";
 import {
   PanelConnectionNotFoundError,
   ServerMappingNotFoundError,

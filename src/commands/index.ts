@@ -5,6 +5,7 @@ import { panelCommand } from "./panel.js";
 import { serverCommand } from "./server.js";
 import { permissionsCommand } from "./permissions.js";
 import { auditCommand } from "./audit.js";
+import { dashboardCommand } from "./dashboard.js";
 
 export const commands: Command[] = [
   pingCommand,
@@ -13,6 +14,15 @@ export const commands: Command[] = [
   serverCommand,
   permissionsCommand,
   auditCommand,
+  dashboardCommand,
 ];
 
-export { pingCommand, aboutCommand, panelCommand, serverCommand, permissionsCommand, auditCommand };
+export {
+  pingCommand,
+  aboutCommand,
+  panelCommand,
+  serverCommand,
+  permissionsCommand,
+  auditCommand,
+  dashboardCommand,
+};

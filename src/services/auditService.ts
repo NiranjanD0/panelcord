@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { EmbedBuilder } from "discord.js";
 import { prisma as defaultPrisma } from "../database/index.js";
-import type { PrismaClient, Prisma } from "../database/generated/client.ts";
+import type { PrismaClient, Prisma } from "../database/generated/client.js";
 import { logger } from "../utils/logger.js";
 
 export type AuditOutcome =
@@ -55,6 +55,14 @@ const ALLOWED_METADATA_KEYS = new Set<string>([
   "mode",
   "reasonCode",
   "prunedCount",
+  "dashboardId",
+  "dashboardName",
+  "allowServerSelection",
+  "isPrivateChannel",
+  "deletedChannel",
+  "previousServerId",
+  "newServerId",
+  "status",
 ]);
 
 export class AuditPersistenceError extends Error {

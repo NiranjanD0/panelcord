@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-30
+
+### Added
+
+- **Persistent Interactive Dashboards (`prisma/schema.prisma`, `prisma/migrations/20261230040000_add_dashboards/migration.sql`, `src/services/dashboardService.ts`)**:
+  - Added `Dashboard` model (`DashboardStatus` enum: `ACTIVE`, `UNAVAILABLE`, `STALE`, `NEEDS_RECOVERY`), PostgreSQL 15+ column-scoped `ON DELETE SET NULL ("server_mapping_id")` composite foreign key to `ServerMapping`, and unique guild/name and channel/message constraints.
+  - Implemented `DashboardService` supporting private channel creation (`@everyone` denied `ViewChannel`), existing channel visibility & RBAC compatibility validation, state-aware embeds/buttons (`start`, `stop`, `restart`, `kill`, `refresh`, `select server`), content-hash deduplication (`skipEditIfUnchanged`), concurrent refresh coalescing, restart message recovery (`recoverDashboardsOnStartup`), automatic redaction on unlinked/unauthorized/public dashboards, and safe removal preserving user-created channels.
+- **Dashboard Commands & Persistent Controls (`src/commands/dashboard.ts`, `src/services/dashboardWorkflowService.ts`, `src/events/ready.ts`)**:
+  - Implemented `/dashboard setup`, `/dashboard list`, `/dashboard refresh`, `/dashboard settings`, and `/dashboard remove`.
+  - Added persistent customId routing (`dash:act:...`, `dash:ref:...`, `dash:pick:...`) that survives bot restarts, enforces live runtime RBAC on every click, requires user-bound kill confirmation, filters shared `Switch Server` selectors by both caller and audience permissions, and records audit trails.
+- **RBAC & Audit Dashboard Extensions (`src/services/permissions/types.ts`, `src/services/auditService.ts`)**:
+  - Added `dashboard.manage`, `dashboard.view`, `dashboard.refresh`, and `dashboard.select_server` actions and allowlisted dashboard audit metadata fields.
+
+### Fixed
+
+- **Repository-Wide TypeScript & Precedence Remediation**:
+  - Resolved all remaining strict `tsc --noEmit` errors across `src/` and `tests/` (`RespondingInteraction.editReply`, Zod v4 `issues`, Prisma generated `.js` specifier resolution, `serverWorkflowService` `PowerActionResult.outcome` audit mapping, `serverPowerService` tracker narrowing).
+  - Updated `evaluatePermissionDecision` precedence so guild-wide explicit `DENY` overrides server-specific explicit `GRANT` while preserving guild owner and Discord Administrator lockout recovery.
+- **Post-Implementation Dashboard Audit Fixes**:
+  - Ordered `createDashboard` pending audit intent before private channel creation so audit outages fail closed before Discord API calls.
+  - Serialized `switchDashboardServer` and `updateDashboardSettings` against in-flight refreshes (`inFlightMutations` + awaiting active refresh).
+  - Added fallback message deletion and `FAILED` audit notification when missing bot permissions prevent redacting an unsafe dashboard message.
+  - Enforced server-scoped `dashboard.manage` support on `/dashboard remove` and settings interactive callbacks.
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

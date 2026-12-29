@@ -59,6 +59,11 @@ const KNOWN_AUDIT_ACTIONS: readonly string[] = [
   "permissions.reset",
   "audit.channel.update",
   "audit.retention.update",
+  "dashboard.create",
+  "dashboard.remove",
+  "dashboard.settings.update",
+  "dashboard.server.select",
+  "dashboard.redacted",
   "authorization.denied",
 ];
 

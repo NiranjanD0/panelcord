@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { prisma as defaultPrisma } from "../../database/index.js";
-import type { PrismaClient } from "../../database/generated/client.ts";
+import type { PrismaClient } from "../../database/generated/client.js";
 import { CredentialEncryptionService } from "./encryptionService.js";
 import { PanelConnectionService } from "./connectionService.js";
 import { PterodactylClient } from "./client.js";
@@ -18,7 +18,7 @@ import type {
   PanelConnectionMetadata,
   DecryptedPanelConnection,
 } from "./types/credential.js";
-import type { PanelConnectionResult, PterodactylClientConfig } from "./types/index.js";
+import type { PanelConnectionResult } from "./types/index.js";
 
 export interface PanelCredentialServiceOptions {
   prismaClient?: PrismaClient;
@@ -325,7 +325,7 @@ export class PanelCredentialService {
   public async createClientForConnection(
     guildId: string,
     connectionId: string,
-    options?: Partial<PterodactylClientConfig>,
+    options?: Partial<ConstructorParameters<typeof PterodactylClient>[0]>,
   ): Promise<PterodactylClient> {
     const { connection, apiKey } = await this.getDecryptedConnection(guildId, connectionId);
 
@@ -348,7 +348,7 @@ export class PanelCredentialService {
     guildId: string,
     connectionId: string,
     fn: (client: PterodactylClient) => Promise<T>,
-    options?: Partial<PterodactylClientConfig>,
+    options?: Partial<ConstructorParameters<typeof PterodactylClient>[0]>,
   ): Promise<T> {
     const client = await this.createClientForConnection(guildId, connectionId, options);
     return fn(client);

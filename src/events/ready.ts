@@ -3,6 +3,8 @@ import type { Client } from "discord.js";
 import type { Event } from "../types/event.js";
 import { logger } from "../utils/logger.js";
 import { APP_NAME, APP_VERSION } from "../config/constants.js";
+import { isDatabaseConnected } from "../database/index.js";
+import { sharedDashboardService } from "../services/dashboardService.js";
 
 export const readyEvent: Event<Events.ClientReady> = {
   name: Events.ClientReady,
@@ -21,6 +23,18 @@ export const readyEvent: Event<Events.ClientReady> = {
       name: "Pterodactyl servers | /about",
       type: ActivityType.Custom,
     });
+
+    sharedDashboardService.setClient(client);
+    if (isDatabaseConnected()) {
+      void sharedDashboardService
+        .recoverDashboardsOnStartup()
+        .then((summary) => {
+          logger.info(summary, "Completed persistent dashboard startup recovery check");
+        })
+        .catch((err) => {
+          logger.warn({ err }, "Dashboard startup recovery encountered an unexpected error");
+        });
+    }
   },
 };
 

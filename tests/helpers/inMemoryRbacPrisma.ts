@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "../../src/database/generated/client.ts";
+import type { PrismaClient } from "../../src/database/generated/client.js";
 
 export interface InMemoryDbState {
   serverMappings: Map<
@@ -76,6 +76,29 @@ export interface InMemoryDbState {
     createdAt: Date;
     updatedAt: Date;
   }>;
+  dashboards: Map<
+    string,
+    {
+      id: string;
+      guildId: string;
+      name: string;
+      channelId: string;
+      messageId: string | null;
+      createdChannel: boolean;
+      serverMappingId: string | null;
+      allowedRoleIds: string[];
+      allowServerSelection: boolean;
+      isPrivateChannel: boolean;
+      status: "ACTIVE" | "UNAVAILABLE" | "STALE" | "NEEDS_RECOVERY";
+      statusReason: string | null;
+      lastContentHash: string | null;
+      lastObservedAt: Date | null;
+      lastRefreshedAt: Date | null;
+      createdBy: string;
+      createdAt: Date;
+      updatedAt: Date;
+    }
+  >;
 }
 
 /**
@@ -101,12 +124,13 @@ export function createInMemoryRbacPrisma(): {
     permissionOverrides: new Map(),
     auditConfigs: new Map(),
     auditEvents: [],
+    dashboards: new Map(),
   };
 
   let timeCounter = Date.now();
   const nextNow = (): Date => new Date(++timeCounter);
 
-  const client = {
+  const txDelegates = {
     serverMapping: {
       async findFirst({ where }: { where: { id?: string; guildId?: string } }) {
         for (const item of state.serverMappings.values()) {
@@ -459,9 +483,140 @@ export function createInMemoryRbacPrisma(): {
         return { count };
       },
     },
+    dashboard: {
+      async findFirst({
+        where,
+      }: {
+        where: { guildId?: string; id?: string; name?: string; channelId?: string };
+      }) {
+        for (const d of state.dashboards.values()) {
+          if (where.guildId && d.guildId !== where.guildId) continue;
+          if (where.id && d.id !== where.id) continue;
+          if (where.name && d.name !== where.name) continue;
+          if (where.channelId && d.channelId !== where.channelId) continue;
+          return { ...d, allowedRoleIds: [...d.allowedRoleIds] };
+        }
+        return null;
+      },
+      async findMany({
+        where,
+      }: {
+        where?: { guildId?: string };
+      } = {}) {
+        return Array.from(state.dashboards.values())
+          .filter((d) => !where?.guildId || d.guildId === where.guildId)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((d) => ({ ...d, allowedRoleIds: [...d.allowedRoleIds] }));
+      },
+      async count({
+        where,
+      }: {
+        where: { guildId?: string; channelId?: string; id?: { not?: string } };
+      }) {
+        let total = 0;
+        for (const d of state.dashboards.values()) {
+          if (where.guildId && d.guildId !== where.guildId) continue;
+          if (where.channelId && d.channelId !== where.channelId) continue;
+          if (where.id?.not && d.id === where.id.not) continue;
+          total++;
+        }
+        return total;
+      },
+      async create({
+        data,
+      }: {
+        data: {
+          guildId: string;
+          name: string;
+          channelId: string;
+          messageId: string | null;
+          createdChannel: boolean;
+          serverMappingId: string | null;
+          allowedRoleIds: string[];
+          allowServerSelection: boolean;
+          isPrivateChannel: boolean;
+          status: "ACTIVE" | "UNAVAILABLE" | "STALE" | "NEEDS_RECOVERY";
+          statusReason: string | null;
+          lastObservedAt: Date | null;
+          lastRefreshedAt: Date | null;
+          createdBy: string;
+        };
+      }) {
+        for (const existing of state.dashboards.values()) {
+          if (existing.guildId === data.guildId && existing.name === data.name) {
+            const err = new Error("Unique constraint violation on dashboards(guild_id, name)");
+            (err as unknown as { code: string }).code = "P2002";
+            throw err;
+          }
+          if (
+            data.messageId &&
+            existing.channelId === data.channelId &&
+            existing.messageId === data.messageId
+          ) {
+            const err = new Error(
+              "Unique constraint violation on dashboards(channel_id, message_id)",
+            );
+            (err as unknown as { code: string }).code = "P2002";
+            throw err;
+          }
+        }
+        if (data.serverMappingId) {
+          const mapping = state.serverMappings.get(data.serverMappingId);
+          if (!mapping || mapping.guildId !== data.guildId) {
+            throw new Error("Foreign key constraint violation on server_mappings(id, guild_id)");
+          }
+        }
+        const now = nextNow();
+        const created = {
+          id: randomUUID(),
+          ...data,
+          allowedRoleIds: [...data.allowedRoleIds],
+          lastContentHash: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.dashboards.set(created.id, created);
+        return { ...created, allowedRoleIds: [...created.allowedRoleIds] };
+      },
+      async update({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: Partial<InMemoryDbState["dashboards"] extends Map<string, infer V> ? V : never>;
+      }) {
+        const existing = state.dashboards.get(where.id);
+        if (!existing) throw new Error("Dashboard not found");
+        if (data.serverMappingId) {
+          const mapping = state.serverMappings.get(data.serverMappingId);
+          if (!mapping || mapping.guildId !== existing.guildId) {
+            throw new Error("Foreign key constraint violation on server_mappings(id, guild_id)");
+          }
+        }
+        const updated = {
+          ...existing,
+          ...data,
+          allowedRoleIds: data.allowedRoleIds
+            ? [...data.allowedRoleIds]
+            : [...existing.allowedRoleIds],
+          updatedAt: nextNow(),
+        };
+        state.dashboards.set(existing.id, updated);
+        return { ...updated, allowedRoleIds: [...updated.allowedRoleIds] };
+      },
+      async delete({ where }: { where: { id: string } }) {
+        const existing = state.dashboards.get(where.id);
+        if (!existing) throw new Error("Dashboard not found");
+        state.dashboards.delete(where.id);
+        return { ...existing };
+      },
+    },
+  };
 
-    async $transaction<T>(fn: (tx: typeof client) => Promise<T>): Promise<T> {
-      return fn(client);
+  const client = {
+    ...txDelegates,
+    async $transaction<T>(fn: (tx: typeof txDelegates) => Promise<T>): Promise<T> {
+      return fn(txDelegates);
     },
   };
 
@@ -489,12 +644,18 @@ export function createInMemoryRbacPrisma(): {
     },
     deleteServerMapping(id) {
       state.serverMappings.delete(id);
-      // Cascade delete role assignments & overrides for this server mapping, NEVER audit events!
+      // Cascade delete role assignments & overrides for this server mapping,
+      // preserve AuditEvents, and column-level SetNull on Dashboard.serverMappingId!
       for (const [k, v] of state.guildRoleAssignments.entries()) {
         if (v.serverMappingId === id) state.guildRoleAssignments.delete(k);
       }
       for (const [k, v] of state.permissionOverrides.entries()) {
         if (v.serverMappingId === id) state.permissionOverrides.delete(k);
+      }
+      for (const d of state.dashboards.values()) {
+        if (d.serverMappingId === id) {
+          d.serverMappingId = null;
+        }
       }
     },
   };
