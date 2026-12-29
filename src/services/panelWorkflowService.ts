@@ -6,7 +6,6 @@ import {
   EmbedBuilder,
   ButtonBuilder,
   ButtonStyle,
-  PermissionFlagsBits,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
   type ButtonInteraction,
@@ -16,6 +15,9 @@ import { z } from "zod";
 import { PanelCredentialService } from "./pterodactyl/panelCredentialService.js";
 import { PanelConnectionService } from "./pterodactyl/connectionService.js";
 import { serverMappingService, type ServerMappingService } from "./serverMappingService.js";
+import { AuthorizationService, sharedAuthService } from "./authorizationService.js";
+import { AuditPersistenceError, AuditService, sharedAuditService } from "./auditService.js";
+import { PERMISSION_ACTIONS, type PermissionAction } from "./permissions/types.js";
 import {
   PanelConnectionState,
   type PanelConnectionResult,
@@ -61,6 +63,16 @@ export interface PanelWorkflowServiceOptions {
   credentialService?: PanelCredentialService;
   connectionService?: PanelConnectionService;
   mappingService?: ServerMappingService;
+  authService?: AuthorizationService;
+  auditService?: AuditService;
+}
+
+function safeOriginForAudit(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return "invalid-url";
+  }
 }
 
 /**
@@ -71,12 +83,16 @@ export class PanelWorkflowService {
   private readonly credentialService: PanelCredentialService;
   private readonly connectionService: PanelConnectionService;
   private readonly mappingService?: ServerMappingService;
+  private readonly authService: AuthorizationService;
+  private readonly auditService: AuditService;
   private readonly inFlightConnections = new Set<string>();
 
   constructor(options?: PanelWorkflowServiceOptions) {
     this.credentialService = options?.credentialService ?? new PanelCredentialService();
     this.connectionService = options?.connectionService ?? new PanelConnectionService();
     this.mappingService = options?.mappingService;
+    this.authService = options?.authService ?? sharedAuthService;
+    this.auditService = options?.auditService ?? sharedAuditService;
   }
 
   private getLockKey(guildId: string, name: string): string {
@@ -99,7 +115,7 @@ export class PanelWorkflowService {
 
   public async validateGuildAndPermissions(
     interaction: ChatInputCommandInteraction | ModalSubmitInteraction | ButtonInteraction,
-    requireManageGuild = true,
+    requiredAction: PermissionAction | boolean = PERMISSION_ACTIONS.PANEL_MANAGE,
   ): Promise<{ valid: true; guildId: string } | { valid: false }> {
     if (!interaction.guildId) {
       await safeReply(
@@ -109,18 +125,32 @@ export class PanelWorkflowService {
       return { valid: false };
     }
 
-    if (requireManageGuild) {
-      const hasPermission = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-      if (!hasPermission) {
-        await safeReply(
-          interaction,
-          createErrorPayload(
-            "❌ You need the 'Manage Server' permission to manage panel connections.",
-            true,
-          ),
-        );
-        return { valid: false };
+    const action: PermissionAction =
+      typeof requiredAction === "string"
+        ? requiredAction
+        : requiredAction
+          ? PERMISSION_ACTIONS.PANEL_MANAGE
+          : PERMISSION_ACTIONS.PANEL_VIEW;
+
+    const decision = await this.authService.authorizeInteraction(interaction, action);
+    if (!decision.allowed) {
+      if (interaction.user?.id) {
+        await this.auditService.recordEvent({
+          guildId: interaction.guildId,
+          actorId: interaction.user.id,
+          action: "authorization.denied",
+          outcome: "REJECTED",
+          failureReason: decision.reason,
+          metadata: {
+            requestedAction: action,
+            source: decision.source,
+          },
+          deliverToChannel: false,
+        });
       }
+
+      await safeReply(interaction, createErrorPayload(`❌ ${decision.reason}`, true));
+      return { valid: false };
     }
 
     return { valid: true, guildId: interaction.guildId };
@@ -206,7 +236,20 @@ export class PanelWorkflowService {
       return;
     }
 
+    let auditIntentId: string | null = null;
     try {
+      const intent = await this.auditService.recordPendingIntent({
+        guildId: check.guildId,
+        actorId: interaction.user.id,
+        action: "panel.connect",
+        targetName: name,
+        metadata: {
+          panelName: name,
+          panelUrl: safeOriginForAudit(panelUrl),
+        },
+      });
+      auditIntentId = intent.id;
+
       // Test connectivity and credentials with Pterodactyl panel
       const verification = await this.connectionService.verifyConnection({
         panelUrl,
@@ -215,6 +258,11 @@ export class PanelWorkflowService {
       });
 
       if (!verification.success) {
+        await this.auditService.finalizeOutcome(intent.id, check.guildId, {
+          outcome: "FAILED",
+          failureReason: `Connection verification failed (${verification.state})`,
+          metadata: { reasonCode: verification.state },
+        });
         const userMessage = this.mapConnectionStateToMessage(
           verification.state,
           verification.message,
@@ -230,6 +278,15 @@ export class PanelWorkflowService {
         panelUrl,
         apiKey,
         verifyBeforeSaving: false,
+      });
+
+      await this.auditService.finalizeOutcome(intent.id, check.guildId, {
+        outcome: "CONFIRMED",
+        targetPanelId: connection.id,
+        targetName: connection.name,
+        metadata: {
+          panelUrl: connection.panelUrl,
+        },
       });
 
       logger.info(
@@ -259,6 +316,18 @@ export class PanelWorkflowService {
 
       await safeReply(interaction, { embeds: [embed], ephemeral: true });
     } catch (error) {
+      if (error instanceof AuditPersistenceError) {
+        await safeReply(interaction, createErrorPayload(`❌ ${error.userMessage}`, true));
+        return;
+      }
+
+      if (auditIntentId) {
+        await this.auditService.finalizeOutcome(auditIntentId, check.guildId, {
+          outcome: "FAILED",
+          failureReason: error instanceof Error ? error.name : "Panel connection failed",
+        });
+      }
+
       if (error instanceof DuplicateConnectionNameError) {
         await safeReply(
           interaction,
@@ -306,7 +375,10 @@ export class PanelWorkflowService {
   public async handleListCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     await safeDefer(interaction, { ephemeral: true });
 
-    const check = await this.validateGuildAndPermissions(interaction, false);
+    const check = await this.validateGuildAndPermissions(
+      interaction,
+      PERMISSION_ACTIONS.PANEL_VIEW,
+    );
     if (!check.valid) return;
 
     try {
@@ -360,7 +432,10 @@ export class PanelWorkflowService {
   public async handleStatusCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     await safeDefer(interaction, { ephemeral: true });
 
-    const check = await this.validateGuildAndPermissions(interaction, false);
+    const check = await this.validateGuildAndPermissions(
+      interaction,
+      PERMISSION_ACTIONS.PANEL_STATUS,
+    );
     if (!check.valid) return;
 
     try {
@@ -451,7 +526,10 @@ export class PanelWorkflowService {
   public async handleSettingsCommand(interaction: ChatInputCommandInteraction): Promise<void> {
     await safeDefer(interaction, { ephemeral: true });
 
-    const check = await this.validateGuildAndPermissions(interaction, true);
+    const check = await this.validateGuildAndPermissions(
+      interaction,
+      PERMISSION_ACTIONS.PANEL_SETTINGS,
+    );
     if (!check.valid) return;
 
     try {
@@ -610,6 +688,20 @@ export class PanelWorkflowService {
     const check = await this.validateGuildAndPermissions(interaction, true);
     if (!check.valid) return;
 
+    const initiatorId =
+      interaction.message?.interactionMetadata?.user?.id ??
+      interaction.message?.interaction?.user?.id;
+    if (initiatorId && initiatorId !== interaction.user.id) {
+      await safeReply(
+        interaction,
+        createErrorPayload(
+          "❌ Only the user who started this disconnection can confirm or cancel it.",
+          true,
+        ),
+      );
+      return;
+    }
+
     await safeDeferUpdate(interaction);
 
     const { action, connectionId } = params;
@@ -633,6 +725,16 @@ export class PanelWorkflowService {
     }
 
     if (action === "confirm") {
+      const disconnectLockKey = `disconnect:${connectionId}`;
+      if (!this.acquireLock(check.guildId, disconnectLockKey)) {
+        await safeUpdate(interaction, {
+          ...createErrorPayload("⚠️ A disconnection for this panel is already in progress.", true),
+          components: [],
+        });
+        return;
+      }
+
+      let auditIntentId: string | null = null;
       try {
         let panelName = "Unknown";
         try {
@@ -648,7 +750,24 @@ export class PanelWorkflowService {
               .catch(() => 0)
           : 0;
 
+        const intent = await this.auditService.recordPendingIntent({
+          guildId: check.guildId,
+          actorId: interaction.user.id,
+          action: "panel.disconnect",
+          targetPanelId: connectionId,
+          targetName: panelName,
+          metadata: {
+            panelName,
+            linkedCount: unlinkedServerCount,
+          },
+        });
+        auditIntentId = intent.id;
+
         await this.credentialService.deleteConnection(check.guildId, connectionId);
+
+        await this.auditService.finalizeOutcome(intent.id, check.guildId, {
+          outcome: "CONFIRMED",
+        });
 
         logger.info(
           {
@@ -676,6 +795,24 @@ export class PanelWorkflowService {
 
         await safeUpdate(interaction, { embeds: [embed], components: [] });
       } catch (error) {
+        if (error instanceof AuditPersistenceError) {
+          await safeUpdate(interaction, {
+            ...createErrorPayload(`❌ ${error.userMessage}`, true),
+            components: [],
+          });
+          return;
+        }
+
+        if (auditIntentId) {
+          await this.auditService.finalizeOutcome(auditIntentId, check.guildId, {
+            outcome: "FAILED",
+            failureReason:
+              error instanceof PanelConnectionNotFoundError
+                ? "Panel connection no longer exists."
+                : "Database error during panel disconnection.",
+          });
+        }
+
         if (error instanceof PanelConnectionNotFoundError) {
           await safeUpdate(interaction, {
             ...createErrorPayload(
@@ -696,12 +833,37 @@ export class PanelWorkflowService {
           ...createErrorPayload("❌ Failed to disconnect panel. Please try again later.", true),
           components: [],
         });
+      } finally {
+        this.releaseLock(check.guildId, disconnectLockKey);
       }
     }
   }
 
   public async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
     if (!interaction.guildId) {
+      try {
+        if (!interaction.responded) await interaction.respond([]);
+      } catch {
+        // Token expired or cancelled
+      }
+      return;
+    }
+
+    const subcommand =
+      typeof interaction.options.getSubcommand === "function"
+        ? interaction.options.getSubcommand(false)
+        : null;
+    const requiredAction: PermissionAction =
+      subcommand === "disconnect"
+        ? PERMISSION_ACTIONS.PANEL_MANAGE
+        : subcommand === "status"
+          ? PERMISSION_ACTIONS.PANEL_STATUS
+          : subcommand === "settings"
+            ? PERMISSION_ACTIONS.PANEL_SETTINGS
+            : PERMISSION_ACTIONS.PANEL_VIEW;
+
+    const decision = await this.authService.authorizeInteraction(interaction, requiredAction);
+    if (!decision.allowed) {
       try {
         if (!interaction.responded) await interaction.respond([]);
       } catch {

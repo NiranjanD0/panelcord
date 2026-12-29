@@ -43,12 +43,147 @@ model ServerMapping {
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
-  panelConnection PanelConnection @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
+  panelConnection      PanelConnection       @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
+  roleAssignments      GuildRoleAssignment[]
+  permissionOverrides  PermissionOverride[]
 
+  @@unique([id, guildId])
   @@unique([panelConnectionId, pterodactylServerId])
   @@unique([panelConnectionId, pterodactylUuid])
   @@index([guildId])
   @@index([panelConnectionId])
   @@index([guildId, serverName])
   @@map("server_mappings")
+}
+
+/// Built-in PanelCord role-based access control levels.
+enum PermissionLevel {
+  ADMIN
+  OPERATOR
+  VIEWER
+}
+
+/// Target entity type for granular permission overrides.
+enum OverrideTargetType {
+  ROLE
+  USER
+}
+
+/// Effect of a granular permission override.
+enum PermissionOverrideEffect {
+  GRANT
+  DENY
+}
+
+/// Persistent lifecycle outcome of an audited security or operational action.
+enum AuditOutcome {
+  PENDING
+  ACCEPTED
+  CONFIRMED
+  REJECTED
+  FAILED
+  UNCERTAIN
+}
+
+/// Per-guild RBAC bootstrap and recovery state.
+model GuildPermissionConfig {
+  guildId         String   @id @map("guild_id")
+  initialized     Boolean  @default(true)
+  initializedBy   String   @map("initialized_by")
+  recoveryEnabled Boolean  @default(true) @map("recovery_enabled")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  roleAssignments     GuildRoleAssignment[]
+  permissionOverrides PermissionOverride[]
+
+  @@map("guild_permission_configs")
+}
+
+/// Associates a Discord role with a PanelCord permission level, either guild-wide or server-specific.
+/// Composite foreign keys enforce guild ownership at the database layer.
+model GuildRoleAssignment {
+  id              String          @id @default(uuid())
+  guildId         String          @map("guild_id")
+  roleId          String          @map("role_id")
+  level           PermissionLevel
+  serverMappingId String?         @map("server_mapping_id")
+  /// "guild" for guild-wide assignments, or serverMappingId for server-specific assignments.
+  scopeKey        String          @map("scope_key")
+  createdBy       String          @map("created_by")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  guildConfig   GuildPermissionConfig @relation(fields: [guildId], references: [guildId], onDelete: Cascade)
+  serverMapping ServerMapping?        @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: Cascade)
+
+  @@unique([guildId, roleId, scopeKey])
+  @@index([guildId])
+  @@index([guildId, serverMappingId])
+  @@map("guild_role_assignments")
+}
+
+/// Explicit per-action grant or denial targeting a Discord role or user, guild-wide or per-server.
+model PermissionOverride {
+  id              String                   @id @default(uuid())
+  guildId         String                   @map("guild_id")
+  targetType      OverrideTargetType       @map("target_type")
+  targetId        String                   @map("target_id")
+  action          String
+  effect          PermissionOverrideEffect
+  serverMappingId String?                  @map("server_mapping_id")
+  /// "guild" for guild-wide overrides, or serverMappingId for server-specific overrides.
+  scopeKey        String                   @map("scope_key")
+  createdBy       String                   @map("created_by")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+  updatedAt       DateTime                 @updatedAt @map("updated_at")
+
+  guildConfig   GuildPermissionConfig @relation(fields: [guildId], references: [guildId], onDelete: Cascade)
+  serverMapping ServerMapping?        @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: Cascade)
+
+  @@unique([guildId, targetType, targetId, action, scopeKey])
+  @@index([guildId])
+  @@index([guildId, targetType, targetId])
+  @@index([guildId, serverMappingId])
+  @@map("permission_overrides")
+}
+
+/// Per-guild persistent audit configuration and bounded retention settings.
+model AuditConfig {
+  guildId       String   @id @map("guild_id")
+  channelId     String?  @map("channel_id")
+  retentionDays Int      @default(30) @map("retention_days")
+  maxEvents     Int      @default(5000) @map("max_events")
+  updatedBy     String?  @map("updated_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("audit_configs")
+}
+
+/// Persistent audit trail of security-relevant actions.
+/// Stores identifier strings rather than foreign keys so historical logs survive resource deletion.
+model AuditEvent {
+  id             String       @id @default(uuid())
+  guildId        String       @map("guild_id")
+  actorId        String       @map("actor_id")
+  action         String
+  outcome        AuditOutcome
+  targetPanelId  String?      @map("target_panel_id")
+  targetServerId String?      @map("target_server_id")
+  targetUserId   String?      @map("target_user_id")
+  targetRoleId   String?      @map("target_role_id")
+  targetName     String?      @map("target_name")
+  correlationId  String?      @map("correlation_id")
+  failureReason  String?      @map("failure_reason")
+  metadata       Json?
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@index([guildId, createdAt])
+  @@index([guildId, actorId])
+  @@index([guildId, targetServerId])
+  @@index([guildId, action])
+  @@index([guildId, outcome])
+  @@map("audit_events")
 }

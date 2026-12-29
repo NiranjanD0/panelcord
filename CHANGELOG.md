@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-30
+
+### Added
+
+- **Granular Role-Based Access Control (`src/services/permissions/types.ts`, `src/services/authorizationService.ts`)**:
+  - Added deny-by-default RBAC with three built-in role levels (`ADMIN`, `OPERATOR`, `VIEWER`) and 18 registered permission actions across panels, servers, power control, RBAC configuration, and audit management.
+  - Supported guild-wide and server-specific Discord role assignments and individual role/user `GRANT`/`DENY` overrides with deterministic precedence (server explicit `DENY` > server explicit `GRANT` > guild explicit `DENY` > server role level > guild explicit `GRANT` > guild role level > deny-by-default).
+  - Implemented guild owner recovery, Discord `Administrator` emergency lockout recovery (when enabled and zero active guild-wide Admins remain), anti-lockout role guards, and anti-escalation delegation checks, while disabling implicit `ManageGuild` access once RBAC is initialized.
+- **Persistent Activity Auditing (`src/services/auditService.ts`, `prisma/schema.prisma`, `prisma/migrations/20261230030000_add_rbac_and_audit/migration.sql`)**:
+  - Added `GuildPermissionConfig`, `GuildRoleAssignment`, `PermissionOverride`, `AuditConfig`, and `AuditEvent` models with composite guild foreign keys on RBAC mappings and FK-free historical retention on audit records.
+  - Implemented two-phase `PENDING` intent + outcome auditing (`ACCEPTED`, `CONFIRMED`, `REJECTED`, `FAILED`, `UNCERTAIN`) with fail-closed pre-mutation persistence, allowlisted metadata sanitization, mention neutralization, bounded retention cleanup, and optional non-blocking Discord audit channel embeds.
+- **Discord `/permissions` and `/audit` Command Groups (`src/commands/permissions.ts`, `src/commands/audit.ts`, `src/services/permissionWorkflowService.ts`, `src/services/auditWorkflowService.ts`)**:
+  - Implemented `/permissions setup|grant|revoke|list|check|reset` with role pickers and destructive confirmation buttons.
+  - Implemented `/audit list|settings|channel|retention` with paginated filtered history, channel permission validation, and bounded retention configuration (`1–365` days, `100–50000` events).
+- **Workflow Integration (`src/commands/server.ts`, `src/services/panelWorkflowService.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Integrated centralized `AuthorizationService` and `AuditService` across all `/panel` and `/server` commands, component interactions, and autocomplete handlers, filtering `/server list`, pickers, and autocomplete per effective user access.
+
+### Fixed (Post-Implementation Audit)
+
+- Prevented delegated `permissions.manage` holders from escalating privileges or disabling lockout recovery through `/permissions setup` without holding all assigned role permissions.
+- Updated `AuditService.enforceRetention` to prune overflow events in bounded chunks of 500 rather than stopping after the first 500 rows.
+- Re-filtered cached mappings during open `/server list` and `/server` picker pagination clicks so live permission revocations apply immediately.
+- Removed `hasGuildWideAccess` short-circuit in `filterAuthorizedMappings` and server autocomplete so server-specific `DENY` overrides never leak denied servers to guild-wide role holders.
+- Added initiator verification (when message interaction metadata is present) and per-connection disconnect locking to `/panel disconnect` confirmations.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

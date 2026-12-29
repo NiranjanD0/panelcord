@@ -24,6 +24,9 @@ import {
   type ModalBuilder,
 } from "discord.js";
 import { logger } from "../src/utils/logger.js";
+import { AuthorizationService } from "../src/services/authorizationService.js";
+import { AuditService } from "../src/services/auditService.js";
+import { createInMemoryRbacPrisma } from "./helpers/inMemoryRbacPrisma.js";
 
 function createMockChatInputInteraction(options: {
   guildId?: string | null;
@@ -49,7 +52,7 @@ function createMockChatInputInteraction(options: {
     memberPermissions: {
       has: vi.fn((perm) => {
         if (perm === PermissionFlagsBits.ManageGuild) return hasManageGuild;
-        return true;
+        return false;
       }),
     },
     options: {
@@ -99,7 +102,7 @@ function createMockModalInteraction(options: {
     memberPermissions: {
       has: vi.fn((perm) => {
         if (perm === PermissionFlagsBits.ManageGuild) return hasManageGuild;
-        return true;
+        return false;
       }),
     },
     fields: {
@@ -139,7 +142,7 @@ function createMockButtonInteraction(options: {
     memberPermissions: {
       has: vi.fn((perm) => {
         if (perm === PermissionFlagsBits.ManageGuild) return hasManageGuild;
-        return true;
+        return false;
       }),
     },
     reply: vi.fn().mockImplementation(async () => {
@@ -186,6 +189,8 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
     workflowService = new PanelWorkflowService({
       credentialService: mockCredentialService,
       connectionService: mockConnectionService,
+      authService: new AuthorizationService({ prismaClient: createInMemoryRbacPrisma().prisma }),
+      auditService: new AuditService({ prismaClient: createInMemoryRbacPrisma().prisma }),
     });
   });
 
@@ -214,7 +219,7 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
       await workflowService.handleCommand(interaction);
       expect(interaction.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );
@@ -232,7 +237,7 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
       await workflowService.handleConnectModalSubmit(interaction);
       expect(interaction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
         }),
       );
       expect(mockConnectionService.verifyConnection).not.toHaveBeenCalled();
@@ -251,7 +256,7 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
 
       expect(interaction.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );
@@ -942,8 +947,13 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
       const respondFn = vi.fn().mockResolvedValue(undefined);
       const interaction = {
         guildId: "guild_123",
+        user: { id: "user_456" },
+        memberPermissions: {
+          has: vi.fn((perm) => perm === PermissionFlagsBits.ManageGuild),
+        },
         options: {
           getFocused: vi.fn().mockReturnValue({ name: "name", value: "pro" }),
+          getSubcommand: vi.fn().mockReturnValue("status"),
         },
         respond: respondFn,
       } as unknown as AutocompleteInteraction;
@@ -992,8 +1002,13 @@ describe("Panel Connection Workflow (Phase 03.2)", () => {
       const respondFn = vi.fn().mockResolvedValue(undefined);
       const interaction = {
         guildId: "guild_123",
+        user: { id: "user_456" },
+        memberPermissions: {
+          has: vi.fn((perm) => perm === PermissionFlagsBits.ManageGuild),
+        },
         options: {
           getFocused: vi.fn().mockReturnValue({ name: "name", value: "test" }),
+          getSubcommand: vi.fn().mockReturnValue("status"),
         },
         respond: respondFn,
       } as unknown as AutocompleteInteraction;

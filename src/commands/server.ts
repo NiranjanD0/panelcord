@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder } from "discord.js";
 import type { Command } from "../types/command.js";
 import { serverWorkflowService } from "../services/serverWorkflowService.js";
 
@@ -6,7 +6,7 @@ export const serverCommand: Command = {
   data: new SlashCommandBuilder()
     .setName("server")
     .setDescription("Discover, link, inspect, and manage Pterodactyl servers")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false)
     .addSubcommand((sub) =>
       sub
         .setName("discover")

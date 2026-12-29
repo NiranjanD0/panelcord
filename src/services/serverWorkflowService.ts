@@ -4,7 +4,6 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
-  PermissionFlagsBits,
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder,
   type AutocompleteInteraction,
@@ -28,6 +27,18 @@ import {
   type PowerActionResult,
   type ServerInspectionResult,
 } from "./serverPowerService.js";
+import {
+  AuthorizationService,
+  extractAuthorizationContext,
+  sharedAuthService,
+} from "./authorizationService.js";
+import {
+  AuditPersistenceError,
+  AuditService,
+  sharedAuditService,
+  type AuditOutcome,
+} from "./auditService.js";
+import { PERMISSION_ACTIONS, type PermissionAction } from "./permissions/types.js";
 import {
   formatBytes,
   formatCpu,
@@ -74,14 +85,40 @@ export const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_MAX_SESSIONS = 500;
 
 export type ServerPermissionAction =
-  "view" | "discover" | "manage" | "status" | "resources" | "start" | "stop" | "restart" | "kill";
+  | "view"
+  | "info"
+  | "discover"
+  | "link"
+  | "unlink"
+  | "manage"
+  | "status"
+  | "resources"
+  | "start"
+  | "stop"
+  | "restart"
+  | "kill";
 export type ServerPickerPurpose =
   "unlink" | "info" | "status" | "resources" | "start" | "stop" | "restart" | "kill";
 export type LinkMode = "all" | "select";
 
+const ACTION_TO_PERMISSION: Record<ServerPermissionAction, PermissionAction> = {
+  view: PERMISSION_ACTIONS.SERVER_VIEW,
+  info: PERMISSION_ACTIONS.SERVER_INFO,
+  discover: PERMISSION_ACTIONS.SERVER_DISCOVER,
+  link: PERMISSION_ACTIONS.SERVER_LINK,
+  unlink: PERMISSION_ACTIONS.SERVER_UNLINK,
+  manage: PERMISSION_ACTIONS.SERVER_LINK,
+  status: PERMISSION_ACTIONS.SERVER_STATUS,
+  resources: PERMISSION_ACTIONS.SERVER_RESOURCES,
+  start: PERMISSION_ACTIONS.SERVER_POWER_START,
+  stop: PERMISSION_ACTIONS.SERVER_POWER_STOP,
+  restart: PERMISSION_ACTIONS.SERVER_POWER_RESTART,
+  kill: PERMISSION_ACTIONS.SERVER_POWER_KILL,
+};
+
 const PICKER_ACTION_MAP: Record<ServerPickerPurpose, ServerPermissionAction> = {
-  unlink: "manage",
-  info: "view",
+  unlink: "unlink",
+  info: "info",
   status: "status",
   resources: "resources",
   start: "start",
@@ -357,6 +394,8 @@ export interface ServerWorkflowServiceOptions {
   mappingService?: ServerMappingService;
   powerService?: ServerPowerService;
   sessionStore?: BoundedSessionStore;
+  authService?: AuthorizationService;
+  auditService?: AuditService;
 }
 
 /**
@@ -368,6 +407,8 @@ export class ServerWorkflowService {
   private readonly mappingService: ServerMappingService;
   private readonly powerService: ServerPowerService;
   public readonly sessionStore: BoundedSessionStore;
+  private readonly authService: AuthorizationService;
+  private readonly auditService: AuditService;
   private readonly inFlightLinkOps = new Set<string>();
 
   constructor(options?: ServerWorkflowServiceOptions) {
@@ -380,6 +421,8 @@ export class ServerWorkflowService {
         mappingService: this.mappingService,
       });
     this.sessionStore = options?.sessionStore ?? new BoundedSessionStore();
+    this.authService = options?.authService ?? sharedAuthService;
+    this.auditService = options?.auditService ?? sharedAuditService;
   }
 
   private getLinkLockKey(guildId: string, panelId: string): string {
@@ -400,17 +443,28 @@ export class ServerWorkflowService {
   }
 
   /**
-   * Authorizes Discord interactions for server management.
-   * Currently requires ManageGuild (matching /panel commands); isolated in one method
-   * with `action` scope so future Admin / Operator / Viewer RBAC plugs in cleanly.
+   * Authorizes Discord interactions via centralized deny-by-default RBAC.
+   * When `serverMappingId` is omitted on server-targeted operations, evaluates both guild-wide
+   * and per-server access so server-scoped Operators/Viewers can access authorized servers.
    */
   public async authorizeInteraction(
     interaction: ChatInputCommandInteraction | ButtonInteraction | AnySelectMenuInteraction,
-    _action: ServerPermissionAction,
-  ): Promise<{ valid: true; guildId: string; userId: string } | { valid: false }> {
+    action: ServerPermissionAction,
+    serverMappingId?: string | null,
+  ): Promise<
+    | {
+        valid: true;
+        guildId: string;
+        userId: string;
+        authorizedServerIds?: Set<string>;
+        hasGuildWideAccess?: boolean;
+      }
+    | { valid: false }
+  > {
     const responding = interaction as unknown as RespondingInteraction;
+    const permissionAction = ACTION_TO_PERMISSION[action];
 
-    if (!interaction.guildId) {
+    if (!interaction.guildId || !interaction.user?.id) {
       await safeReply(
         responding,
         createErrorPayload("❌ This command can only be used within a Discord server.", true),
@@ -418,15 +472,76 @@ export class ServerWorkflowService {
       return { valid: false };
     }
 
-    const hasPermission = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-    if (!hasPermission) {
-      await safeReply(
-        responding,
-        createErrorPayload(
-          "❌ You need the 'Manage Server' permission to access server management commands.",
-          true,
-        ),
-      );
+    const context = extractAuthorizationContext(interaction, serverMappingId ?? null);
+
+    if (serverMappingId || action === "discover" || action === "link" || action === "manage") {
+      const decision = await this.authService.authorize(context, permissionAction);
+      if (!decision.allowed) {
+        await this.auditService.recordEvent({
+          guildId: interaction.guildId,
+          actorId: interaction.user.id,
+          action: "authorization.denied",
+          outcome: "REJECTED",
+          targetServerId: serverMappingId ?? null,
+          failureReason: decision.reason,
+          metadata: {
+            requestedAction: permissionAction,
+            source: decision.source,
+          },
+          deliverToChannel: false,
+        });
+
+        await safeReply(responding, createErrorPayload(`❌ ${decision.reason}`, true));
+        return { valid: false };
+      }
+
+      return {
+        valid: true,
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        hasGuildWideAccess: serverMappingId ? undefined : true,
+      };
+    }
+
+    let mappings: ServerMappingWithPanel[];
+    try {
+      mappings = await this.mappingService.listMappings(interaction.guildId);
+    } catch {
+      const decision = await this.authService.authorize(context, permissionAction);
+      if (!decision.allowed) {
+        await safeReply(responding, createErrorPayload(`❌ ${decision.reason}`, true));
+        return { valid: false };
+      }
+      return {
+        valid: true,
+        guildId: interaction.guildId,
+        userId: interaction.user.id,
+        hasGuildWideAccess: true,
+      };
+    }
+
+    const access = await this.authService.filterAuthorizedServerIds(
+      context,
+      permissionAction,
+      mappings.map((m) => m.id),
+    );
+
+    if (!access.hasAnyAccess) {
+      const decision = await this.authService.authorize(context, permissionAction);
+      await this.auditService.recordEvent({
+        guildId: interaction.guildId,
+        actorId: interaction.user.id,
+        action: "authorization.denied",
+        outcome: "REJECTED",
+        failureReason: decision.reason,
+        metadata: {
+          requestedAction: permissionAction,
+          source: decision.source,
+        },
+        deliverToChannel: false,
+      });
+
+      await safeReply(responding, createErrorPayload(`❌ ${decision.reason}`, true));
       return { valid: false };
     }
 
@@ -434,14 +549,22 @@ export class ServerWorkflowService {
       valid: true,
       guildId: interaction.guildId,
       userId: interaction.user.id,
+      authorizedServerIds: access.authorizedServerIds,
+      hasGuildWideAccess: access.hasGuildWideAccess,
     };
   }
 
-  private isAutocompleteAuthorized(interaction: AutocompleteInteraction): boolean {
-    if (!interaction.guildId) {
-      return false;
+  private filterAuthorizedMappings(
+    mappings: ServerMappingWithPanel[],
+    auth: { authorizedServerIds?: Set<string>; hasGuildWideAccess?: boolean },
+  ): ServerMappingWithPanel[] {
+    if (auth.authorizedServerIds) {
+      return mappings.filter((m) => auth.authorizedServerIds!.has(m.id));
     }
-    return Boolean(interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild));
+    if (auth.hasGuildWideAccess) {
+      return mappings;
+    }
+    return [];
   }
 
   public async handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -788,16 +911,19 @@ export class ServerWorkflowService {
         panelNameFilter = matched.name;
       }
 
-      const mappings = await this.mappingService.listMappings(auth.guildId, {
+      const allMappings = await this.mappingService.listMappings(auth.guildId, {
         panelConnectionId,
       });
+      const mappings = this.filterAuthorizedMappings(allMappings, auth);
 
       if (mappings.length === 0) {
         const suffix = panelNameFilter ? ` for panel **${panelNameFilter}**` : "";
         await safeReply(
           interaction as unknown as RespondingInteraction,
           createInfoPayload(
-            `No Pterodactyl servers are currently linked${suffix}.\n\nUse \`/server discover\` or \`/server link\` to link accessible servers.`,
+            auth.hasGuildWideAccess
+              ? `No Pterodactyl servers are currently linked${suffix}.\n\nUse \`/server discover\` or \`/server link\` to link accessible servers.`
+              : `You do not have access to any linked servers${suffix}.`,
             true,
           ),
         );
@@ -899,14 +1025,26 @@ export class ServerWorkflowService {
 
     await safeDeferUpdate(interaction as unknown as RespondingInteraction);
 
-    const totalPages = Math.max(1, Math.ceil(lookup.session.mappings.length / LIST_PAGE_SIZE));
+    const visibleMappings = this.filterAuthorizedMappings(lookup.session.mappings, auth);
+    if (visibleMappings.length === 0) {
+      this.sessionStore.delete(sessionId);
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        ...createErrorPayload("❌ Your access to these linked servers has been revoked.", true),
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(visibleMappings.length / LIST_PAGE_SIZE));
+    lookup.session.mappings = visibleMappings;
     lookup.session.page =
       params.dir === "next"
         ? Math.min(lookup.session.page + 1, totalPages - 1)
         : Math.max(lookup.session.page - 1, 0);
 
     const embed = this.renderServerListEmbed(
-      lookup.session.mappings,
+      visibleMappings,
       lookup.session.page,
       totalPages,
       lookup.session.panelNameFilter,
@@ -929,7 +1067,7 @@ export class ServerWorkflowService {
   // =========================================================================
 
   public async handleLinkCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     await safeDefer(interaction as unknown as RespondingInteraction, { ephemeral: true });
@@ -1014,7 +1152,7 @@ export class ServerWorkflowService {
     interaction: StringSelectMenuInteraction,
     params: { sessionId?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1315,7 +1453,7 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string; mode?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1345,7 +1483,7 @@ export class ServerWorkflowService {
     interaction: StringSelectMenuInteraction,
     params: { sessionId?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1391,7 +1529,7 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string; dir?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1428,7 +1566,7 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string; target: "review" | "back" },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1466,7 +1604,7 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1495,7 +1633,7 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "link");
     if (!auth.valid) return;
 
     const sessionId = params.sessionId ?? "";
@@ -1521,7 +1659,21 @@ export class ServerWorkflowService {
       return;
     }
 
+    let auditIntentId: string | null = null;
     try {
+      const intent = await this.auditService.recordPendingIntent({
+        guildId: auth.guildId,
+        actorId: auth.userId,
+        action: "server.link",
+        targetPanelId: session.panelId,
+        targetName: session.panelName,
+        metadata: {
+          panelName: session.panelName,
+          mode: session.stage,
+        },
+      });
+      auditIntentId = intent.id;
+
       // Revalidate panel ownership and server accessibility directly from Pterodactyl before persisting
       const liveDiscovery = await this.credentialService.executeWithClient(
         auth.guildId,
@@ -1564,6 +1716,18 @@ export class ServerWorkflowService {
       );
 
       const allFailed = [...preFailed, ...linkResult.failed];
+      await this.auditService.finalizeOutcome(intent.id, auth.guildId, {
+        outcome: linkResult.linked.length === 0 && allFailed.length > 0 ? "FAILED" : "CONFIRMED",
+        failureReason:
+          linkResult.linked.length === 0 && allFailed.length > 0
+            ? (allFailed[0]?.reason ?? "Server linking failed")
+            : null,
+        metadata: {
+          linkedCount: linkResult.linked.length,
+          skippedCount: linkResult.skipped.length,
+          failedCount: allFailed.length,
+        },
+      });
 
       logger.info(
         {
@@ -1614,6 +1778,12 @@ export class ServerWorkflowService {
         components: [],
       });
     } catch (error) {
+      if (auditIntentId) {
+        await this.auditService.finalizeOutcome(auditIntentId, auth.guildId, {
+          outcome: "FAILED",
+          failureReason: this.mapErrorToUserMessage(error, "confirm server mappings"),
+        });
+      }
       await this.replyWithSanitizedError(interaction, error, "confirm server mappings", {
         guildId: auth.guildId,
         useUpdate: true,
@@ -1628,7 +1798,7 @@ export class ServerWorkflowService {
   // =========================================================================
 
   public async handleUnlinkCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
+    const auth = await this.authorizeInteraction(interaction, "unlink");
     if (!auth.valid) return;
 
     await safeDefer(interaction as unknown as RespondingInteraction, { ephemeral: true });
@@ -1637,11 +1807,14 @@ export class ServerWorkflowService {
 
     try {
       if (!query) {
-        const all = await this.mappingService.listMappings(auth.guildId);
+        const all = this.filterAuthorizedMappings(
+          await this.mappingService.listMappings(auth.guildId),
+          auth,
+        );
         if (all.length === 0) {
           await safeReply(
             interaction as unknown as RespondingInteraction,
-            createInfoPayload("No servers are currently linked to this Discord server.", true),
+            createInfoPayload("No authorized linked servers are available to unlink.", true),
           );
           return;
         }
@@ -1651,6 +1824,9 @@ export class ServerWorkflowService {
 
       try {
         const mapping = await this.mappingService.resolveMapping(auth.guildId, query);
+        const scopedAuth = await this.authorizeInteraction(interaction, "unlink", mapping.id);
+        if (!scopedAuth.valid) return;
+
         await this.presentUnlinkConfirmation(
           interaction,
           auth.userId,
@@ -1660,9 +1836,16 @@ export class ServerWorkflowService {
         );
       } catch (err) {
         if (err instanceof AmbiguousServerMappingError) {
-          const all = await this.mappingService.listMappings(auth.guildId);
+          const all = this.filterAuthorizedMappings(
+            await this.mappingService.listMappings(auth.guildId),
+            auth,
+          );
           const matchingIds = new Set(err.matches.map((m) => m.id));
           const candidates = all.filter((m) => matchingIds.has(m.id));
+          if (candidates.length === 0) {
+            await this.authorizeInteraction(interaction, "unlink", err.matches[0]?.id);
+            return;
+          }
           await this.presentServerPicker(
             interaction,
             auth.userId,
@@ -1744,17 +1927,26 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string; action: "confirm" | "cancel" },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "manage");
-    if (!auth.valid) return;
-
     const sessionId = params.sessionId ?? "";
-    const lookup = this.sessionStore.consume(
-      sessionId,
-      "unlink_confirm",
-      auth.userId,
-      auth.guildId,
-    );
+    const userId = interaction.user?.id ?? "";
+    const guildId = interaction.guildId ?? "";
 
+    const peek = this.sessionStore.getForInteraction(sessionId, "unlink_confirm", userId, guildId);
+    if (peek.status === "ok") {
+      const scopedAuth = await this.authorizeInteraction(
+        interaction,
+        "unlink",
+        peek.session.mapping.id,
+      );
+      if (!scopedAuth.valid) return;
+    } else {
+      const auth = await this.authorizeInteraction(interaction, "unlink");
+      if (!auth.valid) return;
+      await this.replySessionInvalid(interaction, peek.status);
+      return;
+    }
+
+    const lookup = this.sessionStore.consume(sessionId, "unlink_confirm", userId, guildId);
     if (lookup.status !== "ok") {
       await this.replySessionInvalid(interaction, lookup.status);
       return;
@@ -1778,19 +1970,34 @@ export class ServerWorkflowService {
       return;
     }
 
+    let auditIntentId: string | null = null;
     try {
-      const removed = await this.mappingService.unlinkMapping(
-        auth.guildId,
-        lookup.session.mapping.id,
-      );
+      const intent = await this.auditService.recordPendingIntent({
+        guildId,
+        actorId: userId,
+        action: "server.unlink",
+        targetPanelId: lookup.session.mapping.panelConnectionId,
+        targetServerId: lookup.session.mapping.id,
+        targetName: lookup.session.mapping.serverName,
+        metadata: {
+          panelName: lookup.session.mapping.panelName,
+        },
+      });
+      auditIntentId = intent.id;
+
+      const removed = await this.mappingService.unlinkMapping(guildId, lookup.session.mapping.id);
+
+      await this.auditService.finalizeOutcome(intent.id, guildId, {
+        outcome: "CONFIRMED",
+      });
 
       logger.info(
         {
-          guildId: auth.guildId,
+          guildId,
           mappingId: removed.id,
           panelId: removed.panelConnectionId,
           serverIdentifier: removed.pterodactylServerId,
-          userId: auth.userId,
+          userId,
         },
         "Server mapping unlinked by user",
       );
@@ -1808,6 +2015,13 @@ export class ServerWorkflowService {
         components: [],
       });
     } catch (error) {
+      if (auditIntentId) {
+        await this.auditService.finalizeOutcome(auditIntentId, guildId, {
+          outcome: "FAILED",
+          failureReason: this.mapErrorToUserMessage(error, "unlink server"),
+        });
+      }
+
       if (error instanceof ServerMappingNotFoundError) {
         await safeUpdate(interaction as unknown as RespondingInteraction, {
           ...createErrorPayload("⚠️ This server mapping has already been removed.", true),
@@ -1817,7 +2031,7 @@ export class ServerWorkflowService {
       }
 
       await this.replyWithSanitizedError(interaction, error, "unlink server", {
-        guildId: auth.guildId,
+        guildId,
         useUpdate: true,
       });
     }
@@ -1828,7 +2042,7 @@ export class ServerWorkflowService {
   // =========================================================================
 
   public async handleInfoCommand(interaction: ChatInputCommandInteraction): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "view");
+    const auth = await this.authorizeInteraction(interaction, "info");
     if (!auth.valid) return;
 
     await safeDefer(interaction as unknown as RespondingInteraction, { ephemeral: true });
@@ -1837,12 +2051,17 @@ export class ServerWorkflowService {
 
     try {
       if (!query) {
-        const all = await this.mappingService.listMappings(auth.guildId);
+        const all = this.filterAuthorizedMappings(
+          await this.mappingService.listMappings(auth.guildId),
+          auth,
+        );
         if (all.length === 0) {
           await safeReply(
             interaction as unknown as RespondingInteraction,
             createInfoPayload(
-              "No servers are currently linked to this Discord server.\n\nUse `/server link` to link a server first.",
+              auth.hasGuildWideAccess
+                ? "No servers are currently linked to this Discord server.\n\nUse `/server link` to link a server first."
+                : "You do not have access to any linked servers in this Discord server.",
               true,
             ),
           );
@@ -1858,12 +2077,26 @@ export class ServerWorkflowService {
 
       try {
         const mapping = await this.mappingService.resolveMapping(auth.guildId, query);
+        const scopedAuth = await this.authorizeInteraction(interaction, "info", mapping.id);
+        if (!scopedAuth.valid) return;
+
         await this.fetchAndRenderServerInfo(interaction, auth.guildId, mapping, false);
       } catch (err) {
         if (err instanceof AmbiguousServerMappingError) {
-          const all = await this.mappingService.listMappings(auth.guildId);
+          const all = this.filterAuthorizedMappings(
+            await this.mappingService.listMappings(auth.guildId),
+            auth,
+          );
           const matchingIds = new Set(err.matches.map((m) => m.id));
           const candidates = all.filter((m) => matchingIds.has(m.id));
+          if (candidates.length === 0) {
+            await this.authorizeInteraction(interaction, "info", err.matches[0]?.id);
+            return;
+          }
+          if (candidates.length === 1) {
+            await this.fetchAndRenderServerInfo(interaction, auth.guildId, candidates[0]!, false);
+            return;
+          }
           await this.presentServerPicker(
             interaction,
             auth.userId,
@@ -2006,12 +2239,17 @@ export class ServerWorkflowService {
 
     try {
       if (!query) {
-        const all = await this.mappingService.listMappings(auth.guildId);
+        const all = this.filterAuthorizedMappings(
+          await this.mappingService.listMappings(auth.guildId),
+          auth,
+        );
         if (all.length === 0) {
           await safeReply(
             interaction as unknown as RespondingInteraction,
             createInfoPayload(
-              "No servers are currently linked to this Discord server.\n\nUse `/server link` to link a server first.",
+              auth.hasGuildWideAccess
+                ? "No servers are currently linked to this Discord server.\n\nUse `/server link` to link a server first."
+                : "You do not have access to perform this action on any linked server.",
               true,
             ),
           );
@@ -2027,12 +2265,26 @@ export class ServerWorkflowService {
 
       try {
         const mapping = await this.mappingService.resolveMapping(auth.guildId, query);
+        const scopedAuth = await this.authorizeInteraction(interaction, action, mapping.id);
+        if (!scopedAuth.valid) return;
+
         await onResolved(mapping, auth.guildId, auth.userId, false);
       } catch (err) {
         if (err instanceof AmbiguousServerMappingError) {
-          const all = await this.mappingService.listMappings(auth.guildId);
+          const all = this.filterAuthorizedMappings(
+            await this.mappingService.listMappings(auth.guildId),
+            auth,
+          );
           const matchingIds = new Set(err.matches.map((m) => m.id));
           const candidates = all.filter((m) => matchingIds.has(m.id));
+          if (candidates.length === 0) {
+            await this.authorizeInteraction(interaction, action, err.matches[0]?.id);
+            return;
+          }
+          if (candidates.length === 1) {
+            await onResolved(candidates[0]!, auth.guildId, auth.userId, false);
+            return;
+          }
           await this.presentServerPicker(
             interaction,
             auth.userId,
@@ -2097,7 +2349,7 @@ export class ServerWorkflowService {
           await this.prepareKillConfirmation(interaction, userId, guildId, mapping, useUpdate);
           return;
         }
-        await this.executePowerAndRender(interaction, guildId, mapping, signal, useUpdate);
+        await this.executePowerAndRender(interaction, guildId, userId, mapping, signal, useUpdate);
       },
     );
   }
@@ -2151,27 +2403,72 @@ export class ServerWorkflowService {
   private async executePowerAndRender(
     interaction: ChatInputCommandInteraction | StringSelectMenuInteraction | ButtonInteraction,
     guildId: string,
+    userId: string,
     mapping: ServerMappingWithPanel,
     signal: PowerSignal,
     useUpdate: boolean,
     confirmedKill = false,
   ): Promise<void> {
-    const result = await this.powerService.executePowerAction(guildId, mapping.id, signal, {
-      confirmedKill,
+    const auditAction = `server.power.${signal}`;
+    const intent = await this.auditService.recordPendingIntent({
+      guildId,
+      actorId: userId,
+      action: auditAction,
+      targetPanelId: mapping.panelConnectionId,
+      targetServerId: mapping.id,
+      targetName: mapping.serverName,
+      metadata: {
+        signal,
+        panelName: mapping.panelName,
+      },
     });
-    const payload = this.buildPowerActionPayload(result);
 
-    if (useUpdate) {
-      await safeUpdate(interaction as unknown as RespondingInteraction, {
-        content: payload.content ?? "",
-        embeds: payload.embeds ?? [],
-        components: [],
+    try {
+      const result = await this.powerService.executePowerAction(guildId, mapping.id, signal, {
+        confirmedKill,
       });
-    } else {
-      await safeReply(interaction as unknown as RespondingInteraction, {
-        ...payload,
-        ephemeral: true,
+
+      const outcome: AuditOutcome =
+        result.status === "accepted"
+          ? "ACCEPTED"
+          : result.status === "uncertain"
+            ? "UNCERTAIN"
+            : result.status === "insufficient_permissions" ||
+                result.status === "blocked_lifecycle" ||
+                result.status === "incompatible_state" ||
+                result.status === "conflict"
+              ? "REJECTED"
+              : "FAILED";
+
+      await this.auditService.finalizeOutcome(intent.id, guildId, {
+        outcome,
+        failureReason: result.status === "accepted" ? null : result.message,
+        metadata: {
+          reasonCode: result.status,
+          precheckState: result.currentState ?? "unknown",
+        },
       });
+
+      const payload = this.buildPowerActionPayload(result);
+
+      if (useUpdate) {
+        await safeUpdate(interaction as unknown as RespondingInteraction, {
+          content: payload.content ?? "",
+          embeds: payload.embeds ?? [],
+          components: [],
+        });
+      } else {
+        await safeReply(interaction as unknown as RespondingInteraction, {
+          ...payload,
+          ephemeral: true,
+        });
+      }
+    } catch (error) {
+      await this.auditService.finalizeOutcome(intent.id, guildId, {
+        outcome: "FAILED",
+        failureReason: this.mapErrorToUserMessage(error, `${signal} server`),
+      });
+      throw error;
     }
   }
 
@@ -2251,11 +2548,26 @@ export class ServerWorkflowService {
     interaction: ButtonInteraction,
     params: { sessionId?: string; action: "confirm" | "cancel" },
   ): Promise<void> {
-    const auth = await this.authorizeInteraction(interaction, "kill");
-    if (!auth.valid) return;
-
     const sessionId = params.sessionId ?? "";
-    const lookup = this.sessionStore.consume(sessionId, "kill_confirm", auth.userId, auth.guildId);
+    const userId = interaction.user?.id ?? "";
+    const guildId = interaction.guildId ?? "";
+
+    const peek = this.sessionStore.getForInteraction(sessionId, "kill_confirm", userId, guildId);
+    if (peek.status === "ok") {
+      const scopedAuth = await this.authorizeInteraction(
+        interaction,
+        "kill",
+        peek.session.mapping.id,
+      );
+      if (!scopedAuth.valid) return;
+    } else {
+      const auth = await this.authorizeInteraction(interaction, "kill");
+      if (!auth.valid) return;
+      await this.replySessionInvalid(interaction, peek.status);
+      return;
+    }
+
+    const lookup = this.sessionStore.consume(sessionId, "kill_confirm", userId, guildId);
 
     if (lookup.status !== "ok") {
       await this.replySessionInvalid(interaction, lookup.status);
@@ -2284,7 +2596,8 @@ export class ServerWorkflowService {
     try {
       await this.executePowerAndRender(
         interaction,
-        auth.guildId,
+        guildId,
+        userId,
         lookup.session.mapping,
         "kill",
         true,
@@ -2292,7 +2605,7 @@ export class ServerWorkflowService {
       );
     } catch (error) {
       await this.replyWithSanitizedError(interaction, error, "kill server", {
-        guildId: auth.guildId,
+        guildId,
         useUpdate: true,
       });
     }
@@ -2600,12 +2913,28 @@ export class ServerWorkflowService {
     params: { sessionId?: string; purpose: ServerPickerPurpose },
   ): Promise<void> {
     const action = PICKER_ACTION_MAP[params.purpose];
-    const auth = await this.authorizeInteraction(interaction, action);
-    if (!auth.valid) return;
-
+    const selectedId = interaction.values[0];
     const sessionId = params.sessionId ?? "";
-    const lookup = this.sessionStore.consume(sessionId, "server_pick", auth.userId, auth.guildId);
+    const userId = interaction.user?.id ?? "";
+    const guildId = interaction.guildId ?? "";
 
+    const peek = this.sessionStore.getForInteraction(sessionId, "server_pick", userId, guildId);
+    if (peek.status !== "ok") {
+      const auth = await this.authorizeInteraction(interaction, action);
+      if (!auth.valid) return;
+      await this.replySessionInvalid(interaction, peek.status);
+      return;
+    }
+
+    const selectedFromSession = peek.session.mappings.find((m) => m.id === selectedId);
+    const scopedAuth = await this.authorizeInteraction(
+      interaction,
+      action,
+      selectedFromSession?.id ?? null,
+    );
+    if (!scopedAuth.valid) return;
+
+    const lookup = this.sessionStore.consume(sessionId, "server_pick", userId, guildId);
     if (lookup.status !== "ok") {
       await this.replySessionInvalid(interaction, lookup.status);
       return;
@@ -2613,8 +2942,6 @@ export class ServerWorkflowService {
 
     await safeDeferUpdate(interaction as unknown as RespondingInteraction);
 
-    const selectedId = interaction.values[0];
-    const selectedFromSession = lookup.session.mappings.find((m) => m.id === selectedId);
     if (!selectedFromSession) {
       await safeUpdate(interaction as unknown as RespondingInteraction, {
         ...createErrorPayload("❌ Selected server mapping is no longer valid.", true),
@@ -2625,45 +2952,31 @@ export class ServerWorkflowService {
 
     try {
       // Re-fetch mapping scoped by guildId from persistence before proceeding
-      const verifiedMapping = await this.mappingService.getMapping(
-        auth.guildId,
-        selectedFromSession.id,
-      );
+      const verifiedMapping = await this.mappingService.getMapping(guildId, selectedFromSession.id);
 
       switch (params.purpose) {
         case "unlink":
-          await this.presentUnlinkConfirmation(
-            interaction,
-            auth.userId,
-            auth.guildId,
-            verifiedMapping,
-            true,
-          );
+          await this.presentUnlinkConfirmation(interaction, userId, guildId, verifiedMapping, true);
           break;
         case "info":
-          await this.fetchAndRenderServerInfo(interaction, auth.guildId, verifiedMapping, true);
+          await this.fetchAndRenderServerInfo(interaction, guildId, verifiedMapping, true);
           break;
         case "status":
-          await this.executeStatusAndRender(interaction, auth.guildId, verifiedMapping, true);
+          await this.executeStatusAndRender(interaction, guildId, verifiedMapping, true);
           break;
         case "resources":
-          await this.executeResourcesAndRender(interaction, auth.guildId, verifiedMapping, true);
+          await this.executeResourcesAndRender(interaction, guildId, verifiedMapping, true);
           break;
         case "kill":
-          await this.prepareKillConfirmation(
-            interaction,
-            auth.userId,
-            auth.guildId,
-            verifiedMapping,
-            true,
-          );
+          await this.prepareKillConfirmation(interaction, userId, guildId, verifiedMapping, true);
           break;
         case "start":
         case "stop":
         case "restart":
           await this.executePowerAndRender(
             interaction,
-            auth.guildId,
+            guildId,
+            userId,
             verifiedMapping,
             params.purpose,
             true,
@@ -2672,7 +2985,7 @@ export class ServerWorkflowService {
       }
     } catch (error) {
       await this.replyWithSanitizedError(interaction, error, `process ${params.purpose}`, {
-        guildId: auth.guildId,
+        guildId,
         useUpdate: true,
       });
     }
@@ -2701,7 +3014,19 @@ export class ServerWorkflowService {
 
     await safeDeferUpdate(interaction as unknown as RespondingInteraction);
 
-    const totalPages = Math.max(1, Math.ceil(lookup.session.mappings.length / PICKER_PAGE_SIZE));
+    const visibleMappings = this.filterAuthorizedMappings(lookup.session.mappings, auth);
+    if (visibleMappings.length === 0) {
+      this.sessionStore.delete(sessionId);
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        ...createErrorPayload("❌ Your access to these servers has been revoked.", true),
+        embeds: [],
+        components: [],
+      });
+      return;
+    }
+
+    lookup.session.mappings = visibleMappings;
+    const totalPages = Math.max(1, Math.ceil(visibleMappings.length / PICKER_PAGE_SIZE));
     lookup.session.page =
       params.dir === "next"
         ? Math.min(lookup.session.page + 1, totalPages - 1)
@@ -2717,8 +3042,37 @@ export class ServerWorkflowService {
   // Autocomplete Handler
   // =========================================================================
 
+  private resolveAutocompletePermission(subcommand: string | null): PermissionAction {
+    switch (subcommand) {
+      case "discover":
+        return PERMISSION_ACTIONS.SERVER_DISCOVER;
+      case "link":
+        return PERMISSION_ACTIONS.SERVER_LINK;
+      case "unlink":
+        return PERMISSION_ACTIONS.SERVER_UNLINK;
+      case "info":
+        return PERMISSION_ACTIONS.SERVER_INFO;
+      case "status":
+        return PERMISSION_ACTIONS.SERVER_STATUS;
+      case "resources":
+        return PERMISSION_ACTIONS.SERVER_RESOURCES;
+      case "start":
+        return PERMISSION_ACTIONS.SERVER_POWER_START;
+      case "stop":
+        return PERMISSION_ACTIONS.SERVER_POWER_STOP;
+      case "restart":
+        return PERMISSION_ACTIONS.SERVER_POWER_RESTART;
+      case "kill":
+        return PERMISSION_ACTIONS.SERVER_POWER_KILL;
+      case "list":
+      default:
+        return PERMISSION_ACTIONS.SERVER_VIEW;
+    }
+  }
+
   public async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
-    if (!this.isAutocompleteAuthorized(interaction)) {
+    const context = extractAuthorizationContext(interaction);
+    if (!context) {
       try {
         if (!interaction.responded) await interaction.respond([]);
       } catch {
@@ -2727,15 +3081,76 @@ export class ServerWorkflowService {
       return;
     }
 
-    const guildId = interaction.guildId!;
+    const guildId = context.guildId;
     const focused = interaction.options.getFocused(true);
+    const subcommand =
+      typeof interaction.options.getSubcommand === "function"
+        ? interaction.options.getSubcommand(false)
+        : null;
+    const requiredAction = this.resolveAutocompletePermission(subcommand);
 
     try {
+      const mayAccessAny = await this.authService.mayAccessAnyServerInGuild(
+        context,
+        requiredAction,
+      );
+      if (!mayAccessAny) {
+        if (!interaction.responded) await interaction.respond([]);
+        return;
+      }
       if (focused.name === "panel") {
-        const connections = await this.credentialService.listConnections(guildId);
+        if (
+          requiredAction === PERMISSION_ACTIONS.SERVER_DISCOVER ||
+          requiredAction === PERMISSION_ACTIONS.SERVER_LINK
+        ) {
+          const decision = await this.authService.authorize(context, requiredAction);
+          if (!decision.allowed) {
+            if (!interaction.responded) await interaction.respond([]);
+            return;
+          }
+          const connections = await this.credentialService.listConnections(guildId);
+          const q = focused.value.toLowerCase();
+          const choices = connections
+            .filter((c) => c.name.toLowerCase().includes(q))
+            .slice(0, 25)
+            .map((c) => ({
+              name: truncateText(`${c.name} (${c.panelUrl})`, 100),
+              value: c.name,
+            }));
+          if (!interaction.responded) {
+            await interaction.respond(choices);
+          }
+          return;
+        }
+
+        // For /server list panel filter: show only panels that have at least one authorized server
+        const [connections, mappings] = await Promise.all([
+          this.credentialService.listConnections(guildId),
+          this.mappingService.listMappings(guildId),
+        ]);
+        const access = await this.authService.filterAuthorizedServerIds(
+          context,
+          requiredAction,
+          mappings.map((m) => m.id),
+        );
+        if (!access.hasAnyAccess) {
+          if (!interaction.responded) await interaction.respond([]);
+          return;
+        }
+        const allowedPanelIds =
+          mappings.length === 0 && access.hasGuildWideAccess
+            ? null
+            : new Set(
+                mappings
+                  .filter((m) => access.authorizedServerIds.has(m.id))
+                  .map((m) => m.panelConnectionId),
+              );
         const q = focused.value.toLowerCase();
         const choices = connections
-          .filter((c) => c.name.toLowerCase().includes(q))
+          .filter(
+            (c) =>
+              (!allowedPanelIds || allowedPanelIds.has(c.id)) && c.name.toLowerCase().includes(q),
+          )
           .slice(0, 25)
           .map((c) => ({
             name: truncateText(`${c.name} (${c.panelUrl})`, 100),
@@ -2749,9 +3164,21 @@ export class ServerWorkflowService {
 
       if (focused.name === "server") {
         const matches = await this.mappingService.searchMappings(guildId, focused.value, {
-          limit: 25,
+          limit: 50,
         });
-        const choices = matches.map((m) => ({
+        const access = await this.authService.filterAuthorizedServerIds(
+          context,
+          requiredAction,
+          matches.map((m) => m.id),
+        );
+        if (!access.hasAnyAccess) {
+          if (!interaction.responded) await interaction.respond([]);
+          return;
+        }
+        const authorizedMatches = matches
+          .filter((m) => access.authorizedServerIds.has(m.id))
+          .slice(0, 25);
+        const choices = authorizedMatches.map((m) => ({
           name: formatServerChoiceLabel(m),
           value: m.id,
         }));
@@ -2865,6 +3292,9 @@ export class ServerWorkflowService {
   }
 
   private mapErrorToUserMessage(error: unknown, operation: string): string {
+    if (error instanceof AuditPersistenceError) {
+      return `❌ ${error.userMessage}`;
+    }
     if (error instanceof PanelConnectionNotFoundError) {
       return "❌ The associated panel connection was not found or has been disconnected.";
     }

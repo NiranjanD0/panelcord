@@ -38,6 +38,9 @@ import type {
 import type { PanelConnectionMetadata } from "../src/services/pterodactyl/types/credential.js";
 import type { PterodactylClient } from "../src/services/pterodactyl/client.js";
 import { logger } from "../src/utils/logger.js";
+import { AuthorizationService } from "../src/services/authorizationService.js";
+import { AuditService } from "../src/services/auditService.js";
+import { createInMemoryRbacPrisma } from "./helpers/inMemoryRbacPrisma.js";
 
 function makeServer(index: number, overrides?: Partial<NormalizedServer>): NormalizedServer {
   return {
@@ -124,7 +127,7 @@ function createMockCommandInteraction(options: {
     guildId,
     user: { id: userId },
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     options: {
       getSubcommand: vi.fn().mockReturnValue(subcommand),
@@ -163,7 +166,7 @@ function createMockButtonInteraction(options: {
     guildId,
     user: { id: userId },
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     reply: vi.fn().mockImplementation(async () => {
       mock.replied = true;
@@ -209,7 +212,7 @@ function createMockSelectInteraction(options: {
     user: { id: userId },
     values,
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     reply: vi.fn().mockImplementation(async () => {
       mock.replied = true;
@@ -241,9 +244,16 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
   let sessionStore: BoundedSessionStore;
   let workflow: ServerWorkflowService;
 
+  let authService: AuthorizationService;
+  let auditService: AuditService;
+
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+
+    const db = createInMemoryRbacPrisma();
+    authService = new AuthorizationService({ prismaClient: db.prisma });
+    auditService = new AuditService({ prismaClient: db.prisma });
 
     panelA1 = makePanel("panel-a1", GUILD_A, "EU-Panel");
     panelA2 = makePanel("panel-a2", GUILD_A, "US-Panel");
@@ -271,6 +281,8 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       credentialService: mockCredentialService,
       mappingService: mockMappingService,
       sessionStore,
+      authService,
+      auditService,
     });
   });
 
@@ -921,7 +933,7 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       await workflow.handleCommand(cmd);
       expect(cmd.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );
@@ -933,7 +945,7 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       await workflow.handleLinkConfirmButton(btn, { sessionId: "abc123" });
       expect(btn.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );
@@ -946,7 +958,7 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       await workflow.handleDiscoverPanelSelect(select, { sessionId: "abc123" });
       expect(select.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );
@@ -954,9 +966,13 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       const respondFn = vi.fn().mockResolvedValue(undefined);
       const auto = {
         guildId: GUILD_A,
+        user: { id: USER_A },
         responded: false,
         memberPermissions: { has: vi.fn().mockReturnValue(false) },
-        options: { getFocused: vi.fn().mockReturnValue({ name: "server", value: "" }) },
+        options: {
+          getFocused: vi.fn().mockReturnValue({ name: "server", value: "" }),
+          getSubcommand: vi.fn().mockReturnValue("info"),
+        },
         respond: respondFn,
       } as unknown as AutocompleteInteraction;
 
@@ -1048,16 +1064,20 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
 
       const auto = {
         guildId: GUILD_A,
+        user: { id: USER_A },
         responded: false,
         memberPermissions: { has: vi.fn().mockReturnValue(true) },
-        options: { getFocused: vi.fn().mockReturnValue({ name: "server", value: "alp" }) },
+        options: {
+          getFocused: vi.fn().mockReturnValue({ name: "server", value: "alp" }),
+          getSubcommand: vi.fn().mockReturnValue("info"),
+        },
         respond: respondFn,
       } as unknown as AutocompleteInteraction;
 
       await workflow.handleAutocomplete(auto);
 
       expect(mockMappingService.searchMappings).toHaveBeenCalledWith(GUILD_A, "alp", {
-        limit: 25,
+        limit: 50,
       });
       expect(respondFn).toHaveBeenCalledWith([
         {
@@ -1075,6 +1095,8 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
       const panelWorkflow = new PanelWorkflowService({
         credentialService: mockCredentialService,
         mappingService: mockMappingService,
+        authService,
+        auditService,
       });
 
       const cmd = createMockCommandInteraction({

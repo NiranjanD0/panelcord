@@ -40,6 +40,9 @@ import {
   type PterodactylServerAttributes,
 } from "../src/services/pterodactyl/types/index.js";
 import { normalizeServerResources } from "../src/services/pterodactyl/serverDetailService.js";
+import { AuthorizationService } from "../src/services/authorizationService.js";
+import { AuditService } from "../src/services/auditService.js";
+import { createInMemoryRbacPrisma } from "./helpers/inMemoryRbacPrisma.js";
 
 function makeServer(overrides?: Partial<NormalizedServer>): NormalizedServer {
   return {
@@ -157,7 +160,7 @@ function createMockCommand(options: {
     guildId,
     user: { id: userId },
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     options: {
       getSubcommand: vi.fn().mockReturnValue(subcommand),
@@ -196,7 +199,7 @@ function createMockButton(options: {
     guildId,
     user: { id: userId },
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     reply: vi.fn().mockImplementation(async () => {
       mock.replied = true;
@@ -242,7 +245,7 @@ function createMockSelect(options: {
     user: { id: userId },
     values,
     memberPermissions: {
-      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : true)),
+      has: vi.fn((perm) => (perm === PermissionFlagsBits.ManageGuild ? hasManageGuild : false)),
     },
     reply: vi.fn().mockImplementation(async () => {
       mock.replied = true;
@@ -700,12 +703,15 @@ describe("Server Power Management & Resource Inspection (Phase 03.4)", () => {
         executePowerAction: vi.fn(),
       } as unknown as ServerPowerService;
 
+      const db = createInMemoryRbacPrisma();
       sessionStore = new BoundedSessionStore({ ttlMs: 10 * 60 * 1000, maxSize: 100 });
       workflow = new ServerWorkflowService({
         credentialService: mockCredentialService,
         mappingService: mockMappingService,
         powerService: mockPowerService,
         sessionStore,
+        authService: new AuthorizationService({ prismaClient: db.prisma }),
+        auditService: new AuditService({ prismaClient: db.prisma }),
       });
     });
 
@@ -824,7 +830,7 @@ describe("Server Power Management & Resource Inspection (Phase 03.4)", () => {
       await workflow.handleKillActionButton(revokedPermBtn, { sessionId, action: "confirm" });
       expect(revokedPermBtn.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("Manage Server"),
+          content: expect.stringContaining("RBAC is not initialized yet"),
           ephemeral: true,
         }),
       );

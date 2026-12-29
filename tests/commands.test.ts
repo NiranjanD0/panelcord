@@ -5,14 +5,27 @@ import {
   aboutCommand,
   panelCommand,
   serverCommand,
+  permissionsCommand,
+  auditCommand,
 } from "../src/commands/index.js";
 
 describe("Slash Commands", () => {
-  it("registers ping, about, panel, and server commands", () => {
+  it("registers ping, about, panel, server, permissions, and audit commands", () => {
     expect(commands).toContain(pingCommand);
     expect(commands).toContain(aboutCommand);
     expect(commands).toContain(panelCommand);
     expect(commands).toContain(serverCommand);
+    expect(commands).toContain(permissionsCommand);
+    expect(commands).toContain(auditCommand);
+  });
+
+  it("ensures permissions and audit commands expose expected subcommands", () => {
+    const permSubs = permissionsCommand.data.toJSON().options?.map((o) => o.name) ?? [];
+    expect(permSubs).toEqual(
+      expect.arrayContaining(["setup", "grant", "revoke", "list", "check", "reset"]),
+    );
+    const auditSubs = auditCommand.data.toJSON().options?.map((o) => o.name) ?? [];
+    expect(auditSubs).toEqual(expect.arrayContaining(["list", "settings", "channel", "retention"]));
   });
 
   it("ensures ping command structure is valid", () => {
