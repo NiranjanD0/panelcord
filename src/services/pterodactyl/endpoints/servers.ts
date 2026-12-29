@@ -1,10 +1,15 @@
-import type {
-  PterodactylHttpClient,
-  PterodactylFractalList,
-  PterodactylFractalItem,
-  PterodactylServerAttributes,
-  PterodactylResourceStatsAttributes,
-  GetServersParams,
+import {
+  POWER_SIGNALS,
+  validateConsoleCommand,
+  type PterodactylHttpClient,
+  type PterodactylFractalList,
+  type PterodactylFractalItem,
+  type PterodactylServerAttributes,
+  type PterodactylResourceStatsAttributes,
+  type PterodactylWebsocketDetails,
+  type PterodactylWebsocketResponse,
+  type GetServersParams,
+  type PowerSignal,
 } from "../types/index.js";
 import { PterodactylInvalidResponseError, PterodactylValidationError } from "../errors/index.js";
 
@@ -25,7 +30,6 @@ export function validateServerItem(
   ) {
     throw new PterodactylInvalidResponseError(
       'Expected a Fractal item with object "server" and valid attributes in server response.',
-      item,
     );
   }
 
@@ -126,6 +130,18 @@ export function validateServerIdentifier(identifier: string): string {
   return clean;
 }
 
+/**
+ * Validates that a power signal is one of the allowed Pterodactyl Client API signals.
+ */
+export function validatePowerSignal(signal: string): PowerSignal {
+  if (typeof signal !== "string" || !POWER_SIGNALS.includes(signal as PowerSignal)) {
+    throw new PterodactylValidationError(
+      `Invalid power signal: "${String(signal)}". Allowed signals: ${POWER_SIGNALS.join(", ")}.`,
+    );
+  }
+  return signal as PowerSignal;
+}
+
 export class ServersEndpoint {
   constructor(private readonly client: PterodactylHttpClient) {}
 
@@ -206,6 +222,77 @@ export class ServersEndpoint {
     return response;
   }
 
+  /**
+   * Sends a power signal (start, stop, restart, kill) to a Pterodactyl server.
+   * Endpoint: POST /api/client/servers/{server}/power
+   *
+   * Strictly non-idempotent: never automatically retried on network/timeout failure.
+   */
+  public async sendPowerSignal(serverIdentifier: string, signal: PowerSignal): Promise<void> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const validSignal = validatePowerSignal(signal);
+
+    await this.client.post<void>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/power`,
+      { signal: validSignal },
+      { retryUnsafeMethods: false },
+    );
+  }
+
+  /**
+   * Submits a console command to a running Pterodactyl server.
+   * Endpoint: POST /api/client/servers/{server}/command (`control.console` permission).
+   *
+   * Strictly non-idempotent: never automatically retried on network/timeout failure.
+   */
+  public async sendConsoleCommand(serverIdentifier: string, command: string): Promise<void> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const validCommand = validateConsoleCommand(command);
+
+    await this.client.post<void>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/command`,
+      { command: validCommand },
+      { retryUnsafeMethods: false },
+    );
+  }
+
+  /**
+   * Fetches short-lived WebSocket authentication token and Wings endpoint URL.
+   * Endpoint: GET /api/client/servers/{server}/websocket (`websocket.connect` permission).
+   *
+   * Callers must validate the returned socket URL against SSRF policy before connecting
+   * and never log or expose the returned JWT token.
+   */
+  public async getWebsocketDetails(serverIdentifier: string): Promise<PterodactylWebsocketDetails> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const response = await this.client.get<PterodactylWebsocketResponse>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/websocket`,
+    );
+
+    const data =
+      response && typeof response === "object"
+        ? (response as unknown as { data?: Record<string, unknown> }).data
+        : null;
+
+    if (
+      !data ||
+      typeof data !== "object" ||
+      typeof data.token !== "string" ||
+      data.token.trim().length === 0 ||
+      typeof data.socket !== "string" ||
+      data.socket.trim().length === 0
+    ) {
+      throw new PterodactylInvalidResponseError(
+        "Expected valid WebSocket token and socket URL from GET /api/client/servers/{server}/websocket.",
+      );
+    }
+
+    return {
+      token: data.token.trim(),
+      socket: data.socket.trim(),
+    };
+  }
+
   private validateServerListResponse(
     response: unknown,
   ): asserts response is PterodactylFractalList<PterodactylServerAttributes> {
@@ -217,7 +304,6 @@ export class ServersEndpoint {
     ) {
       throw new PterodactylInvalidResponseError(
         'Expected a Fractal "list" response from GET /api/client.',
-        response,
       );
     }
   }
@@ -235,7 +321,6 @@ export class ServersEndpoint {
     ) {
       throw new PterodactylInvalidResponseError(
         'Expected a Fractal item with object "stats" from GET /api/client/servers/{server}/resources.',
-        response,
       );
     }
 

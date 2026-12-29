@@ -43,6 +43,27 @@ _For details on the decision to use modular vanilla `discord.js` over opinionate
   - `/panel list`: Lists all connected Pterodactyl panels for the server.
   - `/panel status [name]`: Performs a live connectivity and authentication health-check against the panel.
   - `/panel settings [name]`: Inspects security, encryption, and SSRF configuration for a connected panel.
+  - `/server discover [panel]`: Discovers accessible Pterodactyl servers from a connected panel with pagination.
+  - `/server list [panel]`: Displays servers currently linked to the Discord server with optional panel filtering.
+  - `/server link [panel] [mode]`: Links all accessible or interactively selected servers across pages with confirmation.
+  - `/server unlink [server]`: Unlinks a mapped server after explicit confirmation without deleting the Pterodactyl server.
+  - `/server info [server]`: Displays server metadata, status, node, configured resource limits, and live metrics.
+  - `/server status [server]`: Displays live operational state, suspension, installation/transfer status, and uptime snapshot.
+  - `/server resources [server]`: Displays CPU, memory, disk, cumulative network RX/TX counters, uptime, and limits.
+  - `/server start [server]`: Submits a start power signal with state eligibility verification.
+  - `/server stop [server]`: Requests graceful shutdown without escalating to forceful kill.
+  - `/server restart [server]`: Submits a single restart power signal directly.
+  - `/server kill [server]`: Forcefully terminates an unresponsive server after explicit button confirmation.
+  - `/permissions setup|grant|revoke|list|check|reset`: Configures guild RBAC roles (`ADMIN`, `OPERATOR`, `VIEWER`), per-server overrides, explicit denials, effective permission checks, and confirmed resets.
+  - `/audit list|settings|channel|retention`: Queries paginated persistent audit logs with filters and configures optional audit channel delivery and bounded retention.
+  - `/dashboard setup|list|refresh|settings|remove`: Creates, inspects, manually refreshes, configures, and safely removes persistent interactive Discord server dashboards.
+  - `/monitor setup|enable|disable|status|settings|list`: Configures adaptive background monitoring intervals (guild-wide defaults or per-server overrides), inspects scheduler/cache health, and lists monitored servers.
+  - `/alerts setup|list|settings|enable|disable|test`: Configures private alert channels, authorized mention roles, lifecycle transitions, sustained resource threshold alerts (including unlimited-allocation raw/MiB fallbacks), cooldowns, and sends test notifications.
+  - `/console command|logs`: Sends single-line console commands (`POST /api/client/servers/{server}/command`, never auto-retried) and retrieves bounded sanitized recent console logs over short-lived SSRF-checked Wings WebSockets with ephemeral inline/attachment output (never persisted to audit logs or disk).
+- **Role-Based Access Control (RBAC)**: Deny-by-default authorization across `ADMIN`, `OPERATOR`, and `VIEWER` role tiers with guild-wide and per-server assignments.
+  - **Bootstrap & Recovery**: Before `/permissions setup`, the Discord guild owner and members with `Administrator` or `Manage Server` have bootstrap access. Once `/permissions setup` initializes RBAC, `Manage Server` no longer grants PanelCord access. The Discord guild owner always retains RBAC recovery, and Discord `Administrator` emergency recovery triggers automatically if enabled (`recovery_enabled`) and zero active guild-wide PanelCord Admins remain (including when assigned roles were deleted).
+  - **Precedence**: Server explicit `DENY` > Guild explicit `DENY` > Server explicit `GRANT` > Server role level > Guild explicit `GRANT` > Guild role level > Deny-by-default. Applicable explicit denials override ordinary grants, including guild-wide denials conflicting with server-specific grants.
+- **Persistent Audit Logging**: Two-phase intent (`PENDING`) and outcome (`ACCEPTED`, `CONFIRMED`, `REJECTED`, `FAILED`, `UNCERTAIN`) persistence in PostgreSQL. Sensitive mutations fail closed before executing if persistent audit intent recording is unavailable, while Discord audit channel delivery failures never delete or block persisted database audit records.
 - **Structured Logging**: Uses `pino` with pretty-printing in development and automatic credential redaction (tokens, passwords, database URLs).
 - **Graceful Shutdown**: Handles `SIGINT` and `SIGTERM` signals, ensuring clean Discord gateway disconnection and database connection pool termination.
 - **Environment Validation**: Validates all configuration at runtime using `zod` to prevent silent misconfigurations.

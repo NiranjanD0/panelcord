@@ -5,6 +5,12 @@ import { connectDatabase, disconnectDatabase } from "./database/index.js";
 import { ExtendedClient } from "./lib/client.js";
 import { loadCommands } from "./lib/commandLoader.js";
 import { loadEvents } from "./lib/eventLoader.js";
+import { sharedAuditService } from "./services/auditService.js";
+import { sharedDashboardService } from "./services/dashboardService.js";
+import { sharedMonitoringScheduler } from "./services/monitoringSchedulerService.js";
+import { sharedNotificationDeliveryService } from "./services/notificationDeliveryService.js";
+import { sharedConsoleService } from "./services/consoleService.js";
+import { clearPendingPrivacySyncTimers } from "./events/dashboardPrivacySync.js";
 
 async function main(): Promise<void> {
   logger.info({ nodeEnv: env.NODE_ENV, logLevel: env.LOG_LEVEL }, "Starting PanelCord bot...");
@@ -21,6 +27,27 @@ async function main(): Promise<void> {
 
   // Initialize Discord Client
   const client = new ExtendedClient();
+  sharedDashboardService.setClient(client);
+
+  // Wire Discord audit channel resolver for non-blocking audit embed delivery
+  sharedAuditService.setChannelResolver(async (guildId, channelId) => {
+    const guild =
+      client.guilds.cache.get(guildId) ?? (await client.guilds.fetch(guildId).catch(() => null));
+    if (!guild) return null;
+    const channel =
+      guild.channels.cache.get(channelId) ??
+      (await guild.channels.fetch(channelId).catch(() => null));
+    if (
+      !channel ||
+      !("guildId" in channel) ||
+      channel.guildId !== guildId ||
+      !channel.isTextBased() ||
+      !("send" in channel)
+    ) {
+      return null;
+    }
+    return channel;
+  });
 
   // Load Commands and Events
   loadCommands(client);
@@ -40,6 +67,17 @@ async function main(): Promise<void> {
       process.exit(exitCode || 1);
     }, 10000);
     forceExitTimeout.unref();
+
+    try {
+      clearPendingPrivacySyncTimers();
+      sharedDashboardService.unbindDomainEvents();
+      await sharedMonitoringScheduler.stop();
+      sharedNotificationDeliveryService.stop();
+      sharedConsoleService.stop();
+      logger.info("Adaptive monitoring scheduler and notification queue stopped.");
+    } catch (schedErr) {
+      logger.error({ error: schedErr }, "Error stopping monitoring scheduler during shutdown.");
+    }
 
     try {
       client.destroy();

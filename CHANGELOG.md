@@ -4,6 +4,149 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-30
+
+### Added
+
+- **Console Command Execution & Bounded Recent Logs (`src/commands/console.ts`, `src/services/consoleService.ts`, `src/services/consoleWorkflowService.ts`, `src/services/consoleFormatting.ts`)**:
+  - Implemented `/console command [server] [command]` targeting `POST /api/client/servers/{server}/command` (`{ command }`, expecting HTTP 204 acceptance) with strict single-line control-character/length validation, non-retry safety (`retryUnsafeMethods: false`), explicit uncertain timeout classification, and ephemeral confirmations.
+  - Implemented `/console logs [server] [lines]` using `GET /api/client/servers/{server}/websocket` + short-lived on-demand Wings WebSocket (`auth` -> `auth success` -> `send logs` -> `console output`) with immediate close after bounded retrieval (50 default lines, 200 max, 256 KiB raw frame cap).
+  - Implemented ANSI/control stripping, Markdown code-block breakout sanitization, `@everyone`/`@here`/ID mention neutralization, known secret/token redaction, and in-memory `.txt` attachment fallback when output exceeds inline limits.
+- **WebSocket & Network SSRF Hardening (`src/services/pterodactyl/websocketSecurity.ts`, `src/services/pterodactyl/security.ts`, `src/services/pterodactyl/endpoints/servers.ts`)**:
+  - Added `validateAndResolveWebsocketUrl` verifying `wss://` (allowing `ws://` only alongside `allowPrivateNetworks` + HTTP panels), blocking embedded credentials/CRLF, resolving DNS records upfront to reject private/loopback/link-local/metadata destinations, never forwarding Panel API keys to Wings, and scrubbing temporary WebSocket JWTs from errors.
+  - Hardened `isBlockedHost` with IPv4-mapped IPv6 dotted/hex unwrapping (`::ffff:...`), `0.0.0.0/8`, and full `fe80::/10` link-local matching.
+- **Console RBAC, Audit & Concurrency Controls (`src/services/permissions/types.ts`, `src/services/auditService.ts`, `src/index.ts`)**:
+  - Added `console.command` and `console.logs` permissions (enabled by default for `ADMIN` and `OPERATOR`, denied by default for `VIEWER`).
+  - Added global/per-panel/per-server WebSocket and command concurrency caps, per-user cooldowns, duplicate interaction guards, graceful WebSocket cancellation on shutdown, and fail-closed two-phase audit logging (never storing raw command strings, arguments, JWTs, or console log output).
+- **Phase 03 Integration Tests & Stress Verification (`tests/consoleService.test.ts`, `tests/integrationPhase3E2E.test.ts`)**:
+  - Added full end-to-end Workflows A–G integration coverage and a deterministic multi-guild/multi-panel stress suite verifying global/per-panel/WebSocket bounds and clean shutdown.
+
+### Security & Integration Audit Fixes
+
+- **Unified Process-Local Power & Console Operation Locking (`src/services/serverPowerService.ts`, `src/services/serverWorkflowService.ts`, `src/services/dashboardService.ts`, `src/services/dashboardWorkflowService.ts`, `src/services/consoleService.ts`)**:
+  - Shared `serverPowerService` singleton across `/server`, `/dashboard`, and `/console` workflows (preserving DI overrides for isolated tests) and added `getActiveLock()` coordination so in-flight power transitions cleanly block conflicting console command/log requests.
+- **Logger Redaction Hardening (`src/utils/logger.ts`)**:
+  - Added `wsToken`, `jwt`, `*.wsToken`, and `*.jwt` to Pino's redaction path list.
+
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- **Database Schema & Migration (`prisma/schema.prisma`, `prisma/migrations/20261230050000_add_monitoring_and_alerts/migration.sql`)**:
+  - Added `GuildMonitoringConfig`, `MonitoringSubscription`, `AlertConfig`, and `AlertState` with composite guild-owned foreign keys to `ServerMapping(id, guildId) ON DELETE CASCADE`, SQL `CHECK` constraints on bounded polling intervals and alert thresholds, and unique guild/scope invariants.
+- **Centralized Adaptive Monitoring & Shared Telemetry Cache (`src/services/monitoringSchedulerService.ts`, `src/services/telemetryCacheService.ts`)**:
+  - Implemented a single centralized jittered scheduler adapting polling intervals across `starting`/`stopping` (20s), active running (30s), idle running (60s), offline (120s), suspended (300s), metadata refresh (300s), and unreachable exponential backoff respecting upstream `Retry-After` delays.
+  - Added `TelemetryCacheService` (bounded LRU, strict `(guildId, panelConnectionId, serverMappingId)` scoping, valid counter-delta RX/TX rate calculation ignoring resets/missing counters, and stale-marked last-known metric preservation).
+  - Deduplicated polling across active dashboards and monitoring subscriptions and decoupled message edit cadence (`dashboardEditSec` default 45s) while prioritizing updates after accepted power actions.
+- **Lifecycle & Threshold Alerting and Bounded Delivery (`src/services/alertService.ts`, `src/services/notificationDeliveryService.ts`)**:
+  - Implemented initial-observation suppression, power-signal correlation (`stop`/`restart`/`kill`) to distinguish intentional stops from unexpected shutdowns, unreachable vs offline separation, sustained CPU allocation vs unlimited raw/MiB thresholds, hysteresis recovery, and persisted deduplication/cooldown state.
+  - Built bounded queue-isolated `NotificationDeliveryService` with destination channel privacy/permission revalidation, strict `allowedMentions` role filtering, and non-recursive failure recording.
+- **Slash Commands & RBAC Extensions (`src/commands/monitor.ts`, `src/commands/alerts.ts`, `src/services/monitoringWorkflowService.ts`, `src/services/alertWorkflowService.ts`, `src/services/permissions/types.ts`)**:
+  - Implemented `/monitor setup|enable|disable|status|settings|list` and `/alerts setup|list|settings|enable|disable|test` with autocomplete filtered by `server.view` access and full audit logging.
+  - Added `monitor.view`, `monitor.manage`, `alerts.view`, and `alerts.manage` RBAC permissions and allowlisted audit metadata keys.
+
+### Security & Reliability Fixes
+
+- **Proactive Dashboard Privacy Enforcement (`src/services/dashboardService.ts`, `src/events/dashboardPrivacySync.ts`, `src/services/domainEvents.ts`)**:
+  - Removed timestamps from `DashboardService` content-hash deduplication so timestamp advances alone do not cause redundant Discord message edits, and added concurrent server-selection overwrite guards before message updates.
+  - Strengthened `validateChannelAndAudienceSafety` to check explicit `USER DENY` overrides, combined role permissions on cached members, and Discord `Administrator` channel visibility bypasses, with best-effort owner fallback notice if redaction fails without an audit channel.
+  - Added reactive Discord gateway listeners (`channelUpdate`, `channelDelete`, `guildRoleUpdate`, `guildRoleDelete`, `guildMemberUpdate`), immediate domain-event revalidation on RBAC/unlink/panel-disconnect changes, and bounded periodic reconciliation in the monitoring scheduler.
+
+## [0.13.0] - 2026-12-30
+
+### Added
+
+- **Persistent Interactive Dashboards (`prisma/schema.prisma`, `prisma/migrations/20261230040000_add_dashboards/migration.sql`, `src/services/dashboardService.ts`)**:
+  - Added `Dashboard` model (`DashboardStatus` enum: `ACTIVE`, `UNAVAILABLE`, `STALE`, `NEEDS_RECOVERY`), PostgreSQL 15+ column-scoped `ON DELETE SET NULL ("server_mapping_id")` composite foreign key to `ServerMapping`, and unique guild/name and channel/message constraints.
+  - Implemented `DashboardService` supporting private channel creation (`@everyone` denied `ViewChannel`), existing channel visibility & RBAC compatibility validation, state-aware embeds/buttons (`start`, `stop`, `restart`, `kill`, `refresh`, `select server`), content-hash deduplication (`skipEditIfUnchanged`), concurrent refresh coalescing, restart message recovery (`recoverDashboardsOnStartup`), automatic redaction on unlinked/unauthorized/public dashboards, and safe removal preserving user-created channels.
+- **Dashboard Commands & Persistent Controls (`src/commands/dashboard.ts`, `src/services/dashboardWorkflowService.ts`, `src/events/ready.ts`)**:
+  - Implemented `/dashboard setup`, `/dashboard list`, `/dashboard refresh`, `/dashboard settings`, and `/dashboard remove`.
+  - Added persistent customId routing (`dash:act:...`, `dash:ref:...`, `dash:pick:...`) that survives bot restarts, enforces live runtime RBAC on every click, requires user-bound kill confirmation, filters shared `Switch Server` selectors by both caller and audience permissions, and records audit trails.
+- **RBAC & Audit Dashboard Extensions (`src/services/permissions/types.ts`, `src/services/auditService.ts`)**:
+  - Added `dashboard.manage`, `dashboard.view`, `dashboard.refresh`, and `dashboard.select_server` actions and allowlisted dashboard audit metadata fields.
+
+### Fixed
+
+- **Repository-Wide TypeScript & Precedence Remediation**:
+  - Resolved all remaining strict `tsc --noEmit` errors across `src/` and `tests/` (`RespondingInteraction.editReply`, Zod v4 `issues`, Prisma generated `.js` specifier resolution, `serverWorkflowService` `PowerActionResult.outcome` audit mapping, `serverPowerService` tracker narrowing).
+  - Updated `evaluatePermissionDecision` precedence so guild-wide explicit `DENY` overrides server-specific explicit `GRANT` while preserving guild owner and Discord Administrator lockout recovery.
+- **Post-Implementation Dashboard Audit Fixes**:
+  - Ordered `createDashboard` pending audit intent before private channel creation so audit outages fail closed before Discord API calls.
+  - Serialized `switchDashboardServer` and `updateDashboardSettings` against in-flight refreshes (`inFlightMutations` + awaiting active refresh).
+  - Added fallback message deletion and `FAILED` audit notification when missing bot permissions prevent redacting an unsafe dashboard message.
+  - Enforced server-scoped `dashboard.manage` support on `/dashboard remove` and settings interactive callbacks.
+
+## [0.12.0] - 2026-12-30
+
+### Added
+
+- **Granular Role-Based Access Control (`src/services/permissions/types.ts`, `src/services/authorizationService.ts`)**:
+  - Added deny-by-default RBAC with three built-in role levels (`ADMIN`, `OPERATOR`, `VIEWER`) and 18 registered permission actions across panels, servers, power control, RBAC configuration, and audit management.
+  - Supported guild-wide and server-specific Discord role assignments and individual role/user `GRANT`/`DENY` overrides with deterministic precedence (server explicit `DENY` > server explicit `GRANT` > guild explicit `DENY` > server role level > guild explicit `GRANT` > guild role level > deny-by-default).
+  - Implemented guild owner recovery, Discord `Administrator` emergency lockout recovery (when enabled and zero active guild-wide Admins remain), anti-lockout role guards, and anti-escalation delegation checks, while disabling implicit `ManageGuild` access once RBAC is initialized.
+- **Persistent Activity Auditing (`src/services/auditService.ts`, `prisma/schema.prisma`, `prisma/migrations/20261230030000_add_rbac_and_audit/migration.sql`)**:
+  - Added `GuildPermissionConfig`, `GuildRoleAssignment`, `PermissionOverride`, `AuditConfig`, and `AuditEvent` models with composite guild foreign keys on RBAC mappings and FK-free historical retention on audit records.
+  - Implemented two-phase `PENDING` intent + outcome auditing (`ACCEPTED`, `CONFIRMED`, `REJECTED`, `FAILED`, `UNCERTAIN`) with fail-closed pre-mutation persistence, allowlisted metadata sanitization, mention neutralization, bounded retention cleanup, and optional non-blocking Discord audit channel embeds.
+- **Discord `/permissions` and `/audit` Command Groups (`src/commands/permissions.ts`, `src/commands/audit.ts`, `src/services/permissionWorkflowService.ts`, `src/services/auditWorkflowService.ts`)**:
+  - Implemented `/permissions setup|grant|revoke|list|check|reset` with role pickers and destructive confirmation buttons.
+  - Implemented `/audit list|settings|channel|retention` with paginated filtered history, channel permission validation, and bounded retention configuration (`1–365` days, `100–50000` events).
+- **Workflow Integration (`src/commands/server.ts`, `src/services/panelWorkflowService.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Integrated centralized `AuthorizationService` and `AuditService` across all `/panel` and `/server` commands, component interactions, and autocomplete handlers, filtering `/server list`, pickers, and autocomplete per effective user access.
+
+### Fixed (Post-Implementation Audit)
+
+- Prevented delegated `permissions.manage` holders from escalating privileges or disabling lockout recovery through `/permissions setup` without holding all assigned role permissions.
+- Updated `AuditService.enforceRetention` to prune overflow events in bounded chunks of 500 rather than stopping after the first 500 rows.
+- Re-filtered cached mappings during open `/server list` and `/server` picker pagination clicks so live permission revocations apply immediately.
+- Removed `hasGuildWideAccess` short-circuit in `filterAuthorizedMappings` and server autocomplete so server-specific `DENY` overrides never leak denied servers to guild-wide role holders.
+- Added initiator verification (when message interaction metadata is present) and per-connection disconnect locking to `/panel disconnect` confirmations.
+
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- **Pterodactyl Power Endpoint (`src/services/pterodactyl/endpoints/servers.ts`, `src/services/pterodactyl/types/server.ts`)**:
+  - Added typed `sendPowerSignal(serverIdentifier, signal)` targeting `POST /api/client/servers/{server}/power` for `start`, `stop`, `restart`, and `kill` signals.
+  - Enforced server identifier & signal validation and strictly disabled unsafe POST retries (`retryUnsafeMethods: false`).
+- **Server Power & Telemetry Service (`src/services/serverPowerService.ts`, `src/services/pterodactyl/serverDetailService.ts`)**:
+  - Implemented `ServerPowerService` handling guild-scoped server inspection (`inspectServer`), kill eligibility pre-checks (`checkKillEligibility`), and state-validated power execution (`executePowerAction`).
+  - Added process-local conflict locking across both connection+identifier and normalized panel-origin+UUID keys to prevent simultaneous conflicting power actions even across duplicate mappings.
+  - Distinguished request acceptance from live server state changes, pre-check failures from ambiguous POST dispatch failures (`outcome: "uncertain"`), and missing/malformed metrics (`missingMetrics`) from true zero metrics.
+- **Discord Server Management Commands (`src/commands/server.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Implemented `/server status`, `/server resources`, `/server start`, `/server stop`, `/server restart`, and `/server kill` reusing `ServerMappingService` selection, autocomplete, and ambiguous-name disambiguation.
+  - Added explicit Discord button confirmation for `/server kill` with data-loss warning, user/guild/session binding, permission & mapping revalidation on confirmation, replay protection, and cancellation support.
+
+## [0.10.1] - 2026-12-30
+
+### Fixed
+
+- **Database Tenant Composite Foreign Key (`prisma/schema.prisma`, `prisma/migrations/20261230020000_add_server_mappings/migration.sql`)**:
+  - Enforced composite unique key `@@unique([id, guildId])` on `PanelConnection` and composite foreign key `(panel_connection_id, guild_id) -> panel_connections(id, guild_id)` on `ServerMapping` so database constraints prevent cross-guild server mappings at the PostgreSQL layer.
+- **Prisma Constraint Violation Accuracy (`src/services/serverMappingService.ts`)**:
+  - Hardened `linkServers` to verify concurrent `(panelConnectionId, pterodactylServerId)` collisions before classifying `P2002` as `skipped` (preventing UUID conflicts from being masked), tracked in-batch UUID duplicates, and mapped `P2003` foreign-key failures during concurrent panel disconnects to `PanelConnectionNotFoundError`.
+- **Simultaneous Session Click Isolation (`src/services/serverWorkflowService.ts`)**:
+  - Updated `BoundedSessionStore.consume` to mark consumed sessions (`already_consumed`) so simultaneous confirmation and cancellation clicks return an ephemeral notice rather than clearing or overwriting an active linking message.
+
+## [0.10.0] - 2026-12-30
+
+### Added
+
+- **Persistent Server Mappings (`prisma/schema.prisma`, `prisma/migrations/20261230020000_add_server_mappings/migration.sql`)**:
+  - Added `ServerMapping` Prisma model storing guild ownership, `panelConnectionId`, `pterodactylServerId`, `pterodactylUuid`, `serverName`, and timestamps without duplicating encrypted credentials.
+  - Enforced database-level uniqueness (`@@unique([panelConnectionId, pterodactylServerId])` and `@@unique([panelConnectionId, pterodactylUuid])`), guild indexes, and `PanelConnection` referential integrity (`onDelete: Cascade`).
+- **Reusable Server Mapping & Selection Infrastructure (`src/services/serverMappingService.ts`, `src/services/pterodactyl/errors/specific.ts`)**:
+  - Implemented `ServerMappingService` providing guild-isolated listing, stable-ID resolution, disambiguated autocomplete search, bulk linking with partial-failure & `P2002` concurrency handling, and safe unlinking.
+  - Added typed errors `ServerMappingNotFoundError`, `AmbiguousServerMappingError`, and `DuplicateServerMappingError`.
+- **Discord Server Discovery & Linking Commands (`src/commands/server.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Implemented `/server discover` reusing `ServerDiscoveryService` with panel autocomplete/select menus and paginated discovery results (no automatic linking).
+  - Implemented `/server link` supporting both Link All Accessible Servers (confirmation with counts) and Select Specific Servers (multi-page Discord select menu preserving selections across pages, review step, confirm, and cancel).
+  - Implemented `/server list` displaying linked servers with panel filtering and pagination.
+  - Implemented `/server unlink` with server autocomplete/disambiguation picker and explicit confirmation without modifying the Pterodactyl server.
+  - Implemented `/server info` displaying live status, node, CPU/Memory/Disk/Feature limits (accurately distinguishing Unlimited `0`, Unavailable, and Unknown values) while omitting sensitive SFTP/credential data.
+  - Added `BoundedSessionStore` enforcing TTL expiration, bounded memory eviction, single-use confirmation consumption, and user+guild ownership checks.
+- **Panel Workflow Integration (`src/services/panelWorkflowService.ts`)**:
+  - Integrated `ServerMappingService` into `/panel list` (linked server counts) and `/panel disconnect` (explicit warning before disconnecting panels that have linked server mappings).
+
 ## [0.9.1] - 2026-11-13
 
 ### Fixed

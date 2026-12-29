@@ -259,7 +259,7 @@ describe("PanelConnectionService (Task 02.2)", () => {
 
       const defaultService = new PanelConnectionService();
       const res = await defaultService.verifyConnection(
-        attackerPayload as unknown as PanelConnectionParams,
+        attackerPayload as unknown as Parameters<PanelConnectionService["verifyConnection"]>[0],
       );
 
       // Must strictly remain denied

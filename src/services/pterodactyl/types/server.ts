@@ -118,3 +118,6 @@ export interface ServerDiscoveryResult {
   truncated: boolean;
   message?: string;
 }
+
+export const POWER_SIGNALS = ["start", "stop", "restart", "kill"] as const;
+export type PowerSignal = (typeof POWER_SIGNALS)[number];

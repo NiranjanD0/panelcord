@@ -6,6 +6,7 @@ import {
   DISCORD_ERROR_MISSING_PERMISSIONS,
   createErrorPayload,
   safeReply,
+  toEditReplyOptions,
   type RespondingInteraction,
 } from "./responses.js";
 
@@ -22,25 +23,24 @@ export interface InteractionErrorContext {
 /**
  * Extracts structured, sanitized context from an interaction for logging.
  */
-export function extractInteractionContext(interaction: Interaction): InteractionErrorContext {
+export function extractInteractionContext(
+  interaction: Interaction | RespondingInteraction,
+): InteractionErrorContext {
+  const full = interaction as Interaction;
   const context: InteractionErrorContext = {
-    interactionId: interaction.id,
-    type: interaction.type,
-    userId: interaction.user?.id,
-    guildId: interaction.guildId,
-    channelId: interaction.channelId,
+    interactionId: full.id,
+    type: full.type,
+    userId: full.user?.id,
+    guildId: full.guildId,
+    channelId: full.channelId,
   };
 
-  if (interaction.isChatInputCommand?.() || interaction.isAutocomplete?.()) {
-    context.commandName = (interaction as unknown as { commandName?: string }).commandName;
+  if (full.isChatInputCommand?.() || full.isAutocomplete?.()) {
+    context.commandName = (full as unknown as { commandName?: string }).commandName;
   }
 
-  if (
-    interaction.isButton?.() ||
-    interaction.isAnySelectMenu?.() ||
-    interaction.isModalSubmit?.()
-  ) {
-    context.customId = (interaction as unknown as { customId?: string }).customId;
+  if (full.isButton?.() || full.isAnySelectMenu?.() || full.isModalSubmit?.()) {
+    context.customId = (full as unknown as { customId?: string }).customId;
   }
 
   return context;
@@ -70,7 +70,7 @@ export function getUserFriendlyErrorMessage(error: unknown): string {
  */
 export async function handleInteractionError(
   error: unknown,
-  interaction: Interaction,
+  interaction: Interaction | RespondingInteraction,
 ): Promise<void> {
   try {
     const context = extractInteractionContext(interaction);
@@ -94,7 +94,7 @@ export async function handleInteractionError(
           if (typeof responding.followUp === "function") {
             await responding.followUp(payload);
           } else if (typeof responding.editReply === "function") {
-            await responding.editReply(payload);
+            await responding.editReply(toEditReplyOptions(payload));
           }
         } else {
           await safeReply(responding, payload);

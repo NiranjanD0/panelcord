@@ -178,7 +178,7 @@ describe("Pterodactyl Server Details & Resource Monitoring (Task 02.4)", () => {
       const server = await service.getServerDetails("0d89d908");
 
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-      const [requestedUrl] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+      const [requestedUrl] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
       expect(requestedUrl.toString()).toBe("https://panel.example.com/api/client/servers/0d89d908");
 
       expect(server.identifier).toBe("0d89d908");
@@ -400,7 +400,7 @@ describe("Pterodactyl Server Details & Resource Monitoring (Task 02.4)", () => {
       const resources = await service.getServerResources("0d89d908", limits);
 
       expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-      const [requestedUrl] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+      const [requestedUrl] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
       expect(requestedUrl.toString()).toBe(
         "https://panel.example.com/api/client/servers/0d89d908/resources",
       );

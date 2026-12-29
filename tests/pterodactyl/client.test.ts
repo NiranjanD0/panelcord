@@ -120,7 +120,7 @@ describe("Pterodactyl API Client Foundation", () => {
     });
 
     it("sends correct Authorization and Accept headers", async () => {
-      let capturedHeaders: HeadersInit | undefined;
+      let capturedHeaders: RequestInit["headers"];
 
       globalThis.fetch = vi.fn().mockImplementation(async (_url, init) => {
         capturedHeaders = init?.headers;

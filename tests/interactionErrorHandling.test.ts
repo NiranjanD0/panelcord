@@ -22,7 +22,7 @@ function createMockDiscordAPIError(code: number, message = "Discord API Error"):
     bodyUsed: false,
     ok: false,
     redirected: false,
-    type: "basic" as ResponseType,
+    type: "basic" as Response["type"],
     url: "https://discord.com/api/v10",
     clone: vi.fn(),
     arrayBuffer: vi.fn(),

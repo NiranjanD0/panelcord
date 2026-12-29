@@ -1,5 +1,6 @@
 import {
   type InteractionReplyOptions,
+  type InteractionEditReplyOptions,
   type InteractionUpdateOptions,
   type MessagePayload,
   type BaseInteraction,
@@ -16,11 +17,33 @@ export interface RespondingInteraction extends BaseInteraction {
   replied: boolean;
   deferred: boolean;
   reply(options: string | MessagePayload | InteractionReplyOptions): Promise<unknown>;
-  editReply(options: string | MessagePayload | InteractionReplyOptions): Promise<unknown>;
+  editReply(options: string | MessagePayload | InteractionEditReplyOptions): Promise<unknown>;
   followUp(options: string | MessagePayload | InteractionReplyOptions): Promise<unknown>;
   update?(options: string | MessagePayload | InteractionUpdateOptions): Promise<unknown>;
   deferUpdate?(): Promise<unknown>;
   deferReply?(options?: { ephemeral?: boolean }): Promise<unknown>;
+}
+
+export function toEditReplyOptions(
+  options: string | InteractionReplyOptions | InteractionUpdateOptions,
+): string | InteractionEditReplyOptions {
+  if (typeof options === "string") {
+    return options;
+  }
+  const rest: Record<string, unknown> = { ...(options as Record<string, unknown>) };
+  delete rest.ephemeral;
+  return rest as InteractionEditReplyOptions;
+}
+
+function toUpdateOptions(
+  options: string | InteractionUpdateOptions | InteractionReplyOptions,
+): string | InteractionUpdateOptions {
+  if (typeof options === "string") {
+    return options;
+  }
+  const rest: Record<string, unknown> = { ...(options as Record<string, unknown>) };
+  delete rest.ephemeral;
+  return rest as InteractionUpdateOptions;
 }
 
 /**
@@ -111,7 +134,7 @@ export async function safeReply(
 
     if (interaction.deferred) {
       if (typeof interaction.editReply === "function") {
-        return await interaction.editReply(options);
+        return await interaction.editReply(toEditReplyOptions(options));
       }
       if (typeof interaction.followUp === "function") {
         return await interaction.followUp(options);
@@ -154,11 +177,11 @@ export async function safeReply(
  */
 export async function safeUpdate(
   interaction: RespondingInteraction,
-  options: string | InteractionUpdateOptions,
+  options: string | InteractionUpdateOptions | InteractionReplyOptions,
 ): Promise<unknown> {
   try {
     if (interaction.deferred) {
-      return await interaction.editReply(options as InteractionReplyOptions);
+      return await interaction.editReply(toEditReplyOptions(options));
     }
 
     if (interaction.replied) {
@@ -166,7 +189,7 @@ export async function safeUpdate(
     }
 
     if (typeof interaction.update === "function") {
-      return await interaction.update(options);
+      return await interaction.update(toUpdateOptions(options));
     }
 
     return await safeReply(interaction, options as InteractionReplyOptions);
