@@ -43,10 +43,13 @@ model ServerMapping {
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
-  panelConnection      PanelConnection       @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
-  roleAssignments      GuildRoleAssignment[]
-  permissionOverrides  PermissionOverride[]
-  dashboards           Dashboard[]
+  panelConnection         PanelConnection          @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
+  roleAssignments         GuildRoleAssignment[]
+  permissionOverrides     PermissionOverride[]
+  dashboards              Dashboard[]
+  monitoringSubscriptions MonitoringSubscription[]
+  alertConfigs            AlertConfig[]
+  alertStates             AlertState[]
 
   @@unique([id, guildId])
   @@unique([panelConnectionId, pterodactylServerId])
@@ -227,4 +230,120 @@ model Dashboard {
   @@index([guildId, serverMappingId])
   @@index([channelId])
   @@map("dashboards")
+}
+
+/// Guild-wide default monitoring scheduler configuration and bounded polling intervals.
+model GuildMonitoringConfig {
+  guildId             String   @id @map("guild_id")
+  defaultEnabled      Boolean  @default(false) @map("default_enabled")
+  startingStoppingSec Int      @default(20) @map("starting_stopping_sec")
+  activeRunningSec    Int      @default(30) @map("active_running_sec")
+  idleRunningSec      Int      @default(60) @map("idle_running_sec")
+  offlineSec          Int      @default(120) @map("offline_sec")
+  suspendedSec        Int      @default(300) @map("suspended_sec")
+  metadataSec         Int      @default(300) @map("metadata_sec")
+  dashboardEditSec    Int      @default(45) @map("dashboard_edit_sec")
+  maxBackoffSec       Int      @default(600) @map("max_backoff_sec")
+  updatedBy           String?  @map("updated_by")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  @@map("guild_monitoring_configs")
+}
+
+/// Per-server monitoring subscription bound to a guild-owned ServerMapping.
+model MonitoringSubscription {
+  id                 String   @id @default(uuid())
+  guildId            String   @map("guild_id")
+  serverMappingId    String   @map("server_mapping_id")
+  enabled            Boolean  @default(true)
+  activeRunningSec   Int?     @map("active_running_sec")
+  idleRunningSec     Int?     @map("idle_running_sec")
+  offlineSec         Int?     @map("offline_sec")
+  updatedBy          String?  @map("updated_by")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  serverMapping ServerMapping @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: Cascade)
+
+  @@unique([guildId, serverMappingId])
+  @@index([guildId])
+  @@index([guildId, enabled])
+  @@map("monitoring_subscriptions")
+}
+
+/// Guild-wide default (scopeKey = "guild") or per-server override alert configuration.
+model AlertConfig {
+  id                       String   @id @default(uuid())
+  guildId                  String   @map("guild_id")
+  serverMappingId          String?  @map("server_mapping_id")
+  scopeKey                 String   @map("scope_key")
+  enabled                  Boolean  @default(false)
+  channelId                String?  @map("channel_id")
+  mentionRoleIds           String[] @default([]) @map("mention_role_ids")
+  notifyStarting           Boolean  @default(false) @map("notify_starting")
+  notifyRunning            Boolean  @default(true) @map("notify_running")
+  notifyStopping           Boolean  @default(false) @map("notify_stopping")
+  notifyOffline            Boolean  @default(true) @map("notify_offline")
+  notifyUnexpectedShutdown Boolean  @default(true) @map("notify_unexpected_shutdown")
+  notifySuspended          Boolean  @default(true) @map("notify_suspended")
+  notifyUnreachable        Boolean  @default(true) @map("notify_unreachable")
+  notifyRecovered          Boolean  @default(true) @map("notify_recovered")
+  cpuAlertsEnabled         Boolean  @default(true) @map("cpu_alerts_enabled")
+  cpuWarningPercent        Int      @default(80) @map("cpu_warning_percent")
+  cpuCriticalPercent       Int      @default(95) @map("cpu_critical_percent")
+  cpuWarningRawPercent     Int?     @map("cpu_warning_raw_percent")
+  cpuCriticalRawPercent    Int?     @map("cpu_critical_raw_percent")
+  memoryAlertsEnabled      Boolean  @default(true) @map("memory_alerts_enabled")
+  memoryWarningPercent     Int      @default(80) @map("memory_warning_percent")
+  memoryCriticalPercent    Int      @default(95) @map("memory_critical_percent")
+  memoryWarningMb          Int?     @map("memory_warning_mb")
+  memoryCriticalMb         Int?     @map("memory_critical_mb")
+  diskAlertsEnabled        Boolean  @default(true) @map("disk_alerts_enabled")
+  diskWarningPercent       Int      @default(85) @map("disk_warning_percent")
+  diskCriticalPercent      Int      @default(95) @map("disk_critical_percent")
+  diskWarningMb            Int?     @map("disk_warning_mb")
+  diskCriticalMb           Int?     @map("disk_critical_mb")
+  consecutiveSamples       Int      @default(2) @map("consecutive_samples")
+  hysteresisPercent        Int      @default(5) @map("hysteresis_percent")
+  cooldownSeconds          Int      @default(300) @map("cooldown_seconds")
+  updatedBy                String?  @map("updated_by")
+  createdAt                DateTime @default(now()) @map("created_at")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+
+  serverMapping ServerMapping? @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: Cascade)
+
+  @@unique([guildId, scopeKey])
+  @@index([guildId])
+  @@index([guildId, serverMappingId])
+  @@map("alert_configs")
+}
+
+/// Bounded persistent lifecycle observation, deduplication, hysteresis and cooldown state
+/// per (guildId, serverMappingId, alertKey). Automatically cascades when mapping is unlinked.
+model AlertState {
+  id                  String    @id @default(uuid())
+  guildId             String    @map("guild_id")
+  serverMappingId     String    @map("server_mapping_id")
+  alertKey            String    @map("alert_key")
+  lastLifecycleState  String?   @map("last_lifecycle_state")
+  lastReachable       Boolean?  @map("last_reachable")
+  lastSuspended       Boolean?  @map("last_suspended")
+  lastAcceptedSignal  String?   @map("last_accepted_signal")
+  lastAcceptedAt      DateTime? @map("last_accepted_at")
+  activeSeverity      String?   @map("active_severity")
+  consecutiveBreaches Int       @default(0) @map("consecutive_breaches")
+  lastObservedValue   Float?    @map("last_observed_value")
+  lastTriggeredAt     DateTime? @map("last_triggered_at")
+  lastResolvedAt      DateTime? @map("last_resolved_at")
+  cooldownUntil       DateTime? @map("cooldown_until")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  serverMapping ServerMapping @relation(fields: [serverMappingId, guildId], references: [id, guildId], onDelete: Cascade)
+
+  @@unique([guildId, serverMappingId, alertKey])
+  @@index([guildId])
+  @@index([guildId, serverMappingId])
+  @@map("alert_states")
 }

@@ -2,6 +2,7 @@ import { PermissionFlagsBits, type BaseInteraction } from "discord.js";
 import { prisma as defaultPrisma } from "../database/index.js";
 import type { PrismaClient } from "../database/generated/client.js";
 import { logger } from "../utils/logger.js";
+import { domainEvents } from "./domainEvents.js";
 import {
   PERMISSION_ACTIONS,
   PERMISSION_LEVEL_PRIORITY,
@@ -952,7 +953,7 @@ export class AuthorizationService {
       }
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const setupResult = await this.prisma.$transaction(async (tx) => {
       const config = await tx.guildPermissionConfig.upsert({
         where: { guildId: input.guildId },
         update: {
@@ -995,6 +996,9 @@ export class AuthorizationService {
 
       return { config: config as GuildPermissionConfigRecord, assignedRoles };
     });
+
+    domainEvents.emitRbacChanged(input.guildId);
+    return setupResult;
   }
 
   public async assignRole(input: AssignRoleInput): Promise<GuildRoleAssignmentRecord> {
@@ -1071,6 +1075,7 @@ export class AuthorizationService {
       },
     });
 
+    domainEvents.emitRbacChanged(input.guildId);
     return record as GuildRoleAssignmentRecord;
   }
 
@@ -1116,6 +1121,10 @@ export class AuthorizationService {
         scopeKey,
       },
     });
+
+    if (deleted.count > 0) {
+      domainEvents.emitRbacChanged(input.guildId);
+    }
 
     return { removed: deleted.count > 0 };
   }
@@ -1206,6 +1215,7 @@ export class AuthorizationService {
       },
     });
 
+    domainEvents.emitRbacChanged(input.guildId);
     return record as PermissionOverrideRecord;
   }
 
@@ -1262,6 +1272,10 @@ export class AuthorizationService {
       },
     });
 
+    if (deleted.count > 0) {
+      domainEvents.emitRbacChanged(input.guildId);
+    }
+
     return { removed: deleted.count > 0 };
   }
 
@@ -1279,7 +1293,7 @@ export class AuthorizationService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const resetResult = await this.prisma.$transaction(async (tx) => {
       const deletedOverrides = await tx.permissionOverride.deleteMany({
         where: { guildId: input.guildId },
       });
@@ -1319,6 +1333,9 @@ export class AuthorizationService {
         keptInitialized: true,
       };
     });
+
+    domainEvents.emitRbacChanged(input.guildId);
+    return resetResult;
   }
 }
 

@@ -7,6 +7,9 @@ import { loadCommands } from "./lib/commandLoader.js";
 import { loadEvents } from "./lib/eventLoader.js";
 import { sharedAuditService } from "./services/auditService.js";
 import { sharedDashboardService } from "./services/dashboardService.js";
+import { sharedMonitoringScheduler } from "./services/monitoringSchedulerService.js";
+import { sharedNotificationDeliveryService } from "./services/notificationDeliveryService.js";
+import { clearPendingPrivacySyncTimers } from "./events/dashboardPrivacySync.js";
 
 async function main(): Promise<void> {
   logger.info({ nodeEnv: env.NODE_ENV, logLevel: env.LOG_LEVEL }, "Starting PanelCord bot...");
@@ -63,6 +66,16 @@ async function main(): Promise<void> {
       process.exit(exitCode || 1);
     }, 10000);
     forceExitTimeout.unref();
+
+    try {
+      clearPendingPrivacySyncTimers();
+      sharedDashboardService.unbindDomainEvents();
+      await sharedMonitoringScheduler.stop();
+      sharedNotificationDeliveryService.stop();
+      logger.info("Adaptive monitoring scheduler and notification queue stopped.");
+    } catch (schedErr) {
+      logger.error({ error: schedErr }, "Error stopping monitoring scheduler during shutdown.");
+    }
 
     try {
       client.destroy();

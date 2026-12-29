@@ -159,6 +159,8 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.DASHBOARD_VIEW,
           PERMISSION_ACTIONS.DASHBOARD_REFRESH,
           PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
+          PERMISSION_ACTIONS.MONITOR_VIEW,
+          PERMISSION_ACTIONS.ALERTS_VIEW,
         ].sort(),
       );
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.SERVER_POWER_KILL);
@@ -166,6 +168,8 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.PERMISSIONS_MANAGE);
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.AUDIT_MANAGE);
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.DASHBOARD_MANAGE);
+      expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.MONITOR_MANAGE);
+      expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.ALERTS_MANAGE);
 
       const viewerSummary = await authService.inspectEffectivePermissions({
         guildId: GUILD_A,
@@ -182,6 +186,8 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.DASHBOARD_VIEW,
           PERMISSION_ACTIONS.DASHBOARD_REFRESH,
           PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
+          PERMISSION_ACTIONS.MONITOR_VIEW,
+          PERMISSION_ACTIONS.ALERTS_VIEW,
         ].sort(),
       );
     });

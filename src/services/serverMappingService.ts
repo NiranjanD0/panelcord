@@ -1,5 +1,6 @@
 import { prisma as defaultPrisma } from "../database/index.js";
 import type { PrismaClient } from "../database/generated/client.js";
+import { domainEvents } from "./domainEvents.js";
 import {
   PanelConnectionNotFoundError,
   ServerMappingNotFoundError,
@@ -434,6 +435,7 @@ export class ServerMappingService {
       throw new ServerMappingNotFoundError(existing.id, existing.guildId);
     }
 
+    domainEvents.emitServerUnlinked(existing.guildId, existing.id);
     return existing;
   }
 

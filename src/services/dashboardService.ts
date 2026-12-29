@@ -26,6 +26,8 @@ import { AuditPersistenceError, AuditService, sharedAuditService } from "./audit
 import { PERMISSION_ACTIONS } from "./permissions/types.js";
 import { ServerMappingService, type ServerMappingWithPanel } from "./serverMappingService.js";
 import { ServerPowerService, type ServerInspectionResult } from "./serverPowerService.js";
+import type { TelemetrySnapshot } from "./telemetryCacheService.js";
+import { domainEvents } from "./domainEvents.js";
 import {
   PanelConnectionNotFoundError,
   PterodactylAuthError,
@@ -187,10 +189,11 @@ function computePayloadHash(input: {
   memory: string;
   disk: string;
   uptime: string;
-  observedAtSec: number | null;
   staleIndicator: string | null;
   disabledStates: Record<string, boolean>;
 }): string {
+  // Deliberately excludes observedAtSec / refreshedAtSec so timestamp advances alone
+  // do not trigger redundant Discord message edits.
   return createHash("sha256").update(JSON.stringify(input)).digest("hex");
 }
 
@@ -229,6 +232,8 @@ export class DashboardService {
   private client?: Client;
   private readonly inFlightRefreshes = new Map<string, Promise<DashboardRefreshResult>>();
   private readonly inFlightMutations = new Set<string>();
+  private readonly inFlightRevalidations = new Map<string, Promise<number>>();
+  private readonly unbindListeners: Array<() => void> = [];
 
   constructor(options?: DashboardServiceOptions) {
     this.prisma = options?.prismaClient ?? defaultPrisma;
@@ -241,6 +246,34 @@ export class DashboardService {
         mappingService: this.mappingService,
       });
     this.client = options?.client;
+  }
+
+  /**
+   * Subscribes this dashboard service instance to RBAC, unlink, and panel-disconnect
+   * domain events so affected dashboards are revalidated and redacted proactively.
+   */
+  public bindDomainEvents(): void {
+    if (this.unbindListeners.length > 0) {
+      return;
+    }
+    this.unbindListeners.push(
+      domainEvents.onRbacChanged(({ guildId }) => {
+        void this.revalidateGuildDashboards(guildId, "rbac_changed");
+      }),
+      domainEvents.onServerUnlinked(({ guildId }) => {
+        void this.revalidateGuildDashboards(guildId, "server_unlinked");
+      }),
+      domainEvents.onPanelDisconnected(({ guildId }) => {
+        void this.revalidateGuildDashboards(guildId, "panel_disconnected");
+      }),
+    );
+  }
+
+  public unbindDomainEvents(): void {
+    while (this.unbindListeners.length > 0) {
+      const fn = this.unbindListeners.pop();
+      fn?.();
+    }
   }
 
   public setClient(client: Client): void {
@@ -493,6 +526,139 @@ export class DashboardService {
             return {
               safe: false,
               reason: `Role <@&${roleId}> has no viewable servers in this guild.`,
+            };
+          }
+        }
+      }
+
+      // Account for Discord Administrator channel visibility bypass:
+      // any non-managed Discord Administrator role bypasses channel overwrites completely.
+      if (guild.roles.cache.size > 0) {
+        for (const role of guild.roles.cache.values()) {
+          if (role.id === everyoneId || role.managed) {
+            continue;
+          }
+          if (!role.permissions.has(PermissionFlagsBits.Administrator)) {
+            continue;
+          }
+          const adminRoleDecision = evaluatePermissionDecision(
+            snapshot,
+            {
+              guildId: guild.id,
+              userId: `admin-bypass-${role.id}`,
+              roleIds: [role.id],
+              hasDiscordAdministrator: true,
+              serverMappingId,
+            },
+            PERMISSION_ACTIONS.SERVER_VIEW,
+          );
+          if (!adminRoleDecision.allowed) {
+            return {
+              safe: false,
+              reason: `Discord Administrator role <@&${role.id}> bypasses channel restrictions but is denied PanelCord \`server.view\` access.`,
+            };
+          }
+        }
+      }
+
+      // Account for user-specific explicit DENY overrides on server.view:
+      // an audience role does NOT guarantee every member holding that role is authorized.
+      const userDenyOverrides = snapshot.permissionOverrides.filter(
+        (o) =>
+          o.targetType === "USER" &&
+          o.effect === "DENY" &&
+          o.action === PERMISSION_ACTIONS.SERVER_VIEW &&
+          (o.scopeKey === "guild" || o.scopeKey === serverMappingId),
+      );
+
+      if (userDenyOverrides.length > 0) {
+        const overwrites = channel?.permissionOverwrites?.cache;
+        for (const deny of userDenyOverrides) {
+          let member = guild.members?.cache?.get(deny.targetId) ?? null;
+          let memberLookupFailed = false;
+          if (!member && typeof guild.members?.fetch === "function") {
+            try {
+              member = await guild.members.fetch(deny.targetId);
+            } catch (err) {
+              // 10007 Unknown Member means the user is no longer in the guild (safe); other errors fail closed
+              if (!(err instanceof DiscordAPIError && err.code === 10007)) {
+                memberLookupFailed = true;
+              }
+            }
+          } else if (!member && !guild.members?.cache) {
+            memberLookupFailed = true;
+          }
+
+          const explicitChanDeny = Boolean(
+            overwrites?.get(deny.targetId)?.deny.has(PermissionFlagsBits.ViewChannel),
+          );
+          const isDiscordAdmin = Boolean(
+            member?.permissions?.has(PermissionFlagsBits.Administrator),
+          );
+
+          if (explicitChanDeny && !isDiscordAdmin) {
+            continue;
+          }
+
+          if (memberLookupFailed) {
+            return {
+              safe: false,
+              reason: `Cannot verify channel exclusion for user <@${deny.targetId}> who holds an explicit server.view denial.`,
+            };
+          }
+
+          if (member) {
+            const memberRoleIds = member.roles?.cache ? Array.from(member.roles.cache.keys()) : [];
+            const holdsAudienceRole = memberRoleIds.some((rId) => allowedRoleIds.includes(rId));
+            const canSeeChannel =
+              isDiscordAdmin ||
+              Boolean(channel?.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel)) ||
+              (!explicitChanDeny && holdsAudienceRole);
+
+            if (canSeeChannel) {
+              return {
+                safe: false,
+                reason: `User <@${deny.targetId}> can access this channel while explicitly denied \`server.view\` access.`,
+              };
+            }
+          }
+        }
+      }
+
+      // Check combined role permissions & overrides for cached non-bot guild members who can view the channel
+      if (channel && guild.members?.cache) {
+        for (const member of guild.members.cache.values()) {
+          if (member.user?.bot || member.id === guild.members.me?.id) {
+            continue;
+          }
+          const canSee = Boolean(
+            channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel),
+          );
+          if (!canSee) {
+            continue;
+          }
+          const memberRoleIds = member.roles?.cache ? Array.from(member.roles.cache.keys()) : [];
+          const combinedDecision = evaluatePermissionDecision(
+            snapshot,
+            {
+              guildId: guild.id,
+              userId: member.id,
+              roleIds: memberRoleIds,
+              guildOwnerId: guild.ownerId,
+              hasDiscordAdministrator: Boolean(
+                member.permissions?.has(PermissionFlagsBits.Administrator),
+              ),
+              hasDiscordManageGuild: Boolean(
+                member.permissions?.has(PermissionFlagsBits.ManageGuild),
+              ),
+              serverMappingId,
+            },
+            PERMISSION_ACTIONS.SERVER_VIEW,
+          );
+          if (!combinedDecision.allowed) {
+            return {
+              safe: false,
+              reason: `Channel exposes server telemetry to member <@${member.id}> whose combined RBAC permissions deny \`server.view\`.`,
             };
           }
         }
@@ -1109,7 +1275,11 @@ export class DashboardService {
   public async refreshDashboard(
     guildId: string,
     dashboardIdOrName: string,
-    options?: { skipEditIfUnchanged?: boolean; actorId?: string },
+    options?: {
+      skipEditIfUnchanged?: boolean;
+      actorId?: string;
+      cachedSnapshot?: TelemetrySnapshot;
+    },
   ): Promise<DashboardRefreshResult> {
     const existing = await this.getDashboard(guildId, dashboardIdOrName);
     const active = this.inFlightRefreshes.get(existing.id);
@@ -1125,9 +1295,116 @@ export class DashboardService {
     return runPromise;
   }
 
+  /**
+   * Revalidates all non-unavailable dashboards in a guild after RBAC, Discord permission,
+   * role, member, channel, or server-mapping changes, redacting any that are no longer safe.
+   */
+  public async revalidateGuildDashboards(
+    guildId: string,
+    reason = "privacy_sync",
+  ): Promise<number> {
+    const active = this.inFlightRevalidations.get(guildId);
+    if (active) {
+      return active;
+    }
+
+    const promise = (async (): Promise<number> => {
+      const guild = await this.fetchGuildSafely(guildId);
+      if (!guild) {
+        return 0;
+      }
+
+      const dashboards = (await this.prisma.dashboard.findMany({
+        where: { guildId },
+      })) as DashboardRecord[];
+
+      let invalidated = 0;
+      for (const dash of dashboards) {
+        if (dash.status === "UNAVAILABLE") {
+          continue;
+        }
+        const { channel, deleted: channelDeleted } = await this.fetchTextChannelSafely(
+          guild,
+          dash.channelId,
+        );
+        if (channelDeleted || !channel) {
+          await this.prisma.dashboard
+            .update({
+              where: { id: dash.id },
+              data: {
+                status: "UNAVAILABLE",
+                statusReason: channelDeleted
+                  ? "Dashboard channel was deleted."
+                  : "Dashboard channel is inaccessible.",
+              },
+            })
+            .catch(() => {});
+          invalidated++;
+          continue;
+        }
+
+        if (!dash.serverMappingId) {
+          await this.redactAndMarkUnavailable(
+            dash,
+            channel,
+            "The linked server for this dashboard has been unlinked.",
+          );
+          invalidated++;
+          continue;
+        }
+
+        const mapping = await this.prisma.serverMapping
+          .findFirst({ where: { id: dash.serverMappingId, guildId }, select: { id: true } })
+          .catch(() => null);
+        if (!mapping) {
+          await this.redactAndMarkUnavailable(
+            dash,
+            channel,
+            "Associated server mapping or panel connection no longer exists.",
+          );
+          invalidated++;
+          continue;
+        }
+
+        const safety = await this.validateChannelAndAudienceSafety({
+          guild,
+          channel,
+          allowedRoleIds: dash.allowedRoleIds,
+          serverMappingId: dash.serverMappingId,
+          allowServerSelection: dash.allowServerSelection,
+        });
+        if (!safety.safe) {
+          logger.info(
+            { guildId, dashboardId: dash.id, syncReason: reason, safetyReason: safety.reason },
+            "Redacting dashboard after privacy revalidation failure",
+          );
+          await this.redactAndMarkUnavailable(
+            dash,
+            channel,
+            safety.reason,
+            undefined,
+            safety.isMissingPerms,
+          );
+          invalidated++;
+        }
+      }
+
+      return invalidated;
+    })().finally(() => {
+      this.inFlightRevalidations.delete(guildId);
+    });
+
+    this.inFlightRevalidations.set(guildId, promise);
+    return promise;
+  }
+
   private async executeRefreshInternal(
     dashboard: DashboardRecord,
-    options?: { skipEditIfUnchanged?: boolean; actorId?: string },
+    options?: {
+      skipEditIfUnchanged?: boolean;
+      actorId?: string;
+      cachedSnapshot?: TelemetrySnapshot;
+    },
   ): Promise<DashboardRefreshResult> {
     const guild = await this.fetchGuildSafely(dashboard.guildId);
     if (!guild) {
@@ -1202,6 +1479,7 @@ export class DashboardService {
       serverMappingId: dashboard.serverMappingId,
       allowServerSelection: dashboard.allowServerSelection,
       refreshedAt,
+      cachedSnapshot: options?.cachedSnapshot,
     });
 
     // If mapping was concurrently unlinked/panel disconnected during telemetry fetch -> redact
@@ -1212,6 +1490,25 @@ export class DashboardService {
         build.statusReason ?? "Associated server mapping or panel connection no longer exists.",
         options?.actorId,
       );
+    }
+
+    // Re-check latest persisted dashboard selection so slow in-flight refreshes
+    // never overwrite a newer server selection switch.
+    const currentRecord = (await this.prisma.dashboard
+      .findFirst({
+        where: { id: dashboard.id, guildId: dashboard.guildId },
+      })
+      .catch(() => null)) as DashboardRecord | null;
+    if (!currentRecord || currentRecord.serverMappingId !== dashboard.serverMappingId) {
+      return {
+        dashboard: currentRecord ?? dashboard,
+        edited: false,
+        recreatedMessage: false,
+        redacted: false,
+        coalesced: false,
+        status: currentRecord?.status ?? dashboard.status,
+        reason: "Skipped stale refresh because dashboard server selection changed concurrently.",
+      };
     }
 
     const rendered = this.renderFromSnapshot({
@@ -1410,6 +1707,7 @@ export class DashboardService {
           status: "UNAVAILABLE",
         },
       });
+      await this.notifyAuthorizedAdminOfRedactionFailure(dashboard, reason).catch(() => {});
     }
 
     return {
@@ -1469,6 +1767,35 @@ export class DashboardService {
     return summary;
   }
 
+  private async notifyAuthorizedAdminOfRedactionFailure(
+    dashboard: DashboardRecord,
+    reason: string,
+  ): Promise<void> {
+    const guild = await this.fetchGuildSafely(dashboard.guildId);
+    if (!guild || typeof guild.fetchOwner !== "function") {
+      return;
+    }
+
+    // If no Discord audit channel is configured, fall back to notifying the guild owner directly
+    const auditConfig = await this.prisma.auditConfig
+      .findUnique({ where: { guildId: dashboard.guildId } })
+      .catch(() => null);
+    if (auditConfig?.channelId) {
+      return;
+    }
+
+    const owner = await guild.fetchOwner().catch(() => null);
+    if (!owner || typeof owner.send !== "function") {
+      return;
+    }
+
+    await owner
+      .send({
+        content: `⚠️ **PanelCord Security Notice (${truncateText(guild.name, 60)})**\nFailed to automatically redact or delete unsafe dashboard **${truncateText(dashboard.name, 60)}** in <#${dashboard.channelId}>.\n**Reason:** ${truncateText(reason, 200)}\nPlease inspect permissions and remove the message or run \`/dashboard remove\`.`,
+      })
+      .catch(() => {});
+  }
+
   private async buildLiveDashboardView(params: {
     dashboardId: string;
     guildId: string;
@@ -1476,6 +1803,7 @@ export class DashboardService {
     serverMappingId: string;
     allowServerSelection: boolean;
     refreshedAt: Date;
+    cachedSnapshot?: TelemetrySnapshot;
   }): Promise<{
     inspection: ServerInspectionResult | null;
     status: DashboardStatus;
@@ -1485,6 +1813,71 @@ export class DashboardService {
     unlinkedOrDisconnected: boolean;
   }> {
     try {
+      if (
+        params.cachedSnapshot &&
+        params.cachedSnapshot.guildId === params.guildId &&
+        params.cachedSnapshot.serverMappingId === params.serverMappingId
+      ) {
+        const mapping = await this.mappingService.getMapping(
+          params.guildId,
+          params.serverMappingId,
+        );
+        if (mapping.panelConnectionId === params.cachedSnapshot.panelConnectionId) {
+          if (!params.cachedSnapshot.details) {
+            return {
+              inspection: null,
+              status: "STALE",
+              statusReason:
+                params.cachedSnapshot.unavailableReason ?? "Telemetry temporarily unavailable.",
+              observedAt: params.cachedSnapshot.lastSuccessAt ?? params.cachedSnapshot.observedAt,
+              refreshedAt: params.refreshedAt,
+              unlinkedOrDisconnected: false,
+            };
+          }
+
+          const inspection: ServerInspectionResult = {
+            mapping,
+            details: params.cachedSnapshot.details,
+            observedAt: params.cachedSnapshot.lastSuccessAt ?? params.cachedSnapshot.observedAt,
+          };
+
+          if (params.cachedSnapshot.isStale) {
+            return {
+              inspection,
+              status: "STALE",
+              statusReason:
+                params.cachedSnapshot.unavailableReason ?? "Showing last known telemetry (stale).",
+              observedAt: inspection.observedAt,
+              refreshedAt: params.refreshedAt,
+              unlinkedOrDisconnected: false,
+            };
+          }
+
+          const { server, resources, resourcesUnavailableReason } = inspection.details;
+          if (!resources && !server.isSuspended && !server.isInstalling && !server.isTransferring) {
+            return {
+              inspection,
+              status: "STALE",
+              statusReason: formatUnavailableReason(
+                resourcesUnavailableReason ?? "daemon_unavailable",
+              ),
+              observedAt: inspection.observedAt,
+              refreshedAt: params.refreshedAt,
+              unlinkedOrDisconnected: false,
+            };
+          }
+
+          return {
+            inspection,
+            status: "ACTIVE",
+            statusReason: null,
+            observedAt: inspection.observedAt,
+            refreshedAt: params.refreshedAt,
+            unlinkedOrDisconnected: false,
+          };
+        }
+      }
+
       const inspection = await this.powerService.inspectServer(
         params.guildId,
         params.serverMappingId,
@@ -1602,9 +1995,6 @@ export class DashboardService {
         memory: "unavailable",
         disk: "unavailable",
         uptime: "unavailable",
-        observedAtSec: dashboard.lastObservedAt
-          ? Math.floor(dashboard.lastObservedAt.getTime() / 1000)
-          : null,
         staleIndicator: errorReason,
         disabledStates,
       });
@@ -1733,7 +2123,6 @@ export class DashboardService {
       memory: memText,
       disk: diskText,
       uptime: uptimeText,
-      observedAtSec: obsUnix,
       staleIndicator,
       disabledStates,
     });

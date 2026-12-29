@@ -6,6 +6,8 @@ import { serverCommand } from "./server.js";
 import { permissionsCommand } from "./permissions.js";
 import { auditCommand } from "./audit.js";
 import { dashboardCommand } from "./dashboard.js";
+import { monitorCommand } from "./monitor.js";
+import { alertsCommand } from "./alerts.js";
 
 export const commands: Command[] = [
   pingCommand,
@@ -15,6 +17,8 @@ export const commands: Command[] = [
   permissionsCommand,
   auditCommand,
   dashboardCommand,
+  monitorCommand,
+  alertsCommand,
 ];
 
 export {
@@ -25,4 +29,6 @@ export {
   permissionsCommand,
   auditCommand,
   dashboardCommand,
+  monitorCommand,
+  alertsCommand,
 };

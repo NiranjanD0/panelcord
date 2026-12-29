@@ -8,6 +8,7 @@ import {
   type Client,
 } from "discord.js";
 import { AuthorizationService } from "../src/services/authorizationService.js";
+import { PERMISSION_ACTIONS } from "../src/services/permissions/types.js";
 import { AuditService } from "../src/services/auditService.js";
 import {
   DashboardConfigurationError,
@@ -760,5 +761,168 @@ describe("DashboardService Lifecycle, Privacy, Coalescing & Recovery (Phase 03.6
     const results = await Promise.allSettled([slowSwitch, concurrentSwitch]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+  });
+
+  it("skips redundant edits when only observedAt timestamp changes and telemetry matches", async () => {
+    const dash = await service.createDashboard({
+      guildId: GUILD_A,
+      actorId: ADMIN_ID,
+      name: "TimestampDedup",
+      serverMappingId: "map-1",
+      allowedRoleIds: [ROLE_ADMIN],
+      channelMode: "existing_channel",
+      existingChannelId: "ch-private",
+    });
+
+    const samplePayload = (offsetMs: number) => ({
+      mapping: {
+        id: "map-1",
+        guildId: GUILD_A,
+        panelConnectionId: "panel-1",
+        panelName: "EU Panel",
+        panelUrl: "https://panel.example.com",
+        pterodactylServerId: "srv1",
+        pterodactylUuid: "uuid-1",
+        serverName: "Survival",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      details: {
+        server: {
+          identifier: "srv1",
+          uuid: "uuid-1",
+          name: "Survival",
+          description: "",
+          node: "eu-1",
+          isOwner: true,
+          permissions: ["*"],
+          isSuspended: false,
+          isInstalling: false,
+          isTransferring: false,
+          limits: { memory: 4096, swap: 0, disk: 10240, io: 500, cpu: 200, threads: null },
+          featureLimits: { databases: 2, allocations: 2, backups: 3 },
+          sftp: { ip: "127.0.0.1", port: 2022 },
+        },
+        resources: {
+          currentState: "running",
+          isSuspended: false,
+          memoryBytes: 1024 * 1024 * 1024,
+          cpuPercentage: 25,
+          diskBytes: 2048 * 1024 * 1024,
+          networkRxBytes: 1000,
+          networkTxBytes: 2000,
+          uptimeMs: 60_000,
+          memoryLimitBytes: 4096 * 1024 * 1024,
+          diskLimitBytes: 10240 * 1024 * 1024,
+          isMemoryUnlimited: false,
+          isDiskUnlimited: false,
+          isCpuUnlimited: false,
+        },
+        resourcesUnavailableReason: null,
+      },
+      observedAt: new Date(Date.now() + offsetMs),
+    });
+
+    vi.spyOn(mockPowerService, "inspectServer")
+      .mockResolvedValueOnce(samplePayload(0))
+      .mockResolvedValueOnce(samplePayload(90_000));
+
+    await service.refreshDashboard(GUILD_A, dash.id, { skipEditIfUnchanged: true });
+
+    const msgObj = (
+      fakeDiscord.channelMap.get("ch-private") as unknown as {
+        _rawMsgs: Map<string, { edit: ReturnType<typeof vi.fn> }>;
+      }
+    )._rawMsgs.get(dash.messageId!)!;
+    const editCallsBefore = (msgObj.edit as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    const refreshed = await service.refreshDashboard(GUILD_A, dash.id, {
+      skipEditIfUnchanged: true,
+    });
+    expect(refreshed.edited).toBe(false);
+    expect((msgObj.edit as ReturnType<typeof vi.fn>).mock.calls.length).toBe(editCallsBefore);
+  });
+
+  it("enforces USER DENY and Discord Administrator bypass checks and redacts on RBAC revocation (Phase 03.7)", async () => {
+    const { DiscordAPIError: _ignored } = await import("discord.js");
+    // Seed a member holding ROLE_VIEWER in guild.members.cache
+    const viewerMember = {
+      id: "denied-viewer-user",
+      user: { bot: false },
+      roles: { cache: new Map([[ROLE_VIEWER, { id: ROLE_VIEWER }]]) },
+      permissions: { has: () => false },
+    };
+    const membersMap = new Map([["denied-viewer-user", viewerMember]]);
+    (fakeDiscord.guild.members as unknown as { cache: unknown; fetch: unknown }).cache = membersMap;
+    (fakeDiscord.guild.members as unknown as { fetch: unknown }).fetch = vi.fn(
+      async (id: string) => membersMap.get(id) ?? null,
+    );
+
+    await authService.assignRole({
+      guildId: GUILD_A,
+      actorId: OWNER_ID,
+      context: { guildId: GUILD_A, userId: OWNER_ID, roleIds: [], guildOwnerId: OWNER_ID },
+      roleId: ROLE_VIEWER,
+      level: "VIEWER",
+    });
+
+    const dash = await service.createDashboard({
+      guildId: GUILD_A,
+      actorId: ADMIN_ID,
+      name: "StrictPrivacy",
+      serverMappingId: "map-1",
+      allowedRoleIds: [ROLE_VIEWER],
+      channelMode: "existing_channel",
+      existingChannelId: "ch-private",
+    });
+    expect(dash.status).toBe("ACTIVE");
+
+    // Place an explicit USER DENY for denied-viewer-user (who holds ROLE_VIEWER in the channel)
+    service.bindDomainEvents();
+    await authService.setPermissionOverride({
+      guildId: GUILD_A,
+      actorId: OWNER_ID,
+      context: { guildId: GUILD_A, userId: OWNER_ID, roleIds: [], guildOwnerId: OWNER_ID },
+      targetType: "USER",
+      targetId: "denied-viewer-user",
+      action: PERMISSION_ACTIONS.SERVER_VIEW,
+      effect: "DENY",
+    });
+
+    // Wait microtask / promise settlement for proactive event-driven redaction
+    await new Promise((r) => setTimeout(r, 20));
+    const afterDeny = await service.getDashboard(GUILD_A, dash.id);
+    expect(afterDeny.status).toBe("UNAVAILABLE");
+    expect(afterDeny.statusReason).toContain("denied-viewer-user");
+    service.unbindDomainEvents();
+
+    // Add a non-managed Discord Administrator role without PanelCord server.view -> safety check fails closed!
+    const badAdminRoleId = "role-rogue-discord-admin";
+    fakeDiscord.guild.roles.cache.set(badAdminRoleId, {
+      id: badAdminRoleId,
+      managed: false,
+      permissions: { has: (p: bigint) => p === PermissionFlagsBits.Administrator },
+    } as never);
+    await authService.setPermissionOverride({
+      guildId: GUILD_A,
+      actorId: OWNER_ID,
+      context: { guildId: GUILD_A, userId: OWNER_ID, roleIds: [], guildOwnerId: OWNER_ID },
+      targetType: "ROLE",
+      targetId: badAdminRoleId,
+      action: PERMISSION_ACTIONS.SERVER_VIEW,
+      effect: "DENY",
+    });
+
+    const safetyWithBypass = await service.validateChannelAndAudienceSafety({
+      guild: fakeDiscord.guild as never,
+      channel: fakeDiscord.channelMap.get("ch-private") as never,
+      allowedRoleIds: [ROLE_ADMIN],
+      serverMappingId: "map-1",
+      allowServerSelection: false,
+    });
+    expect(safetyWithBypass.safe).toBe(false);
+    if (!safetyWithBypass.safe) {
+      expect(safetyWithBypass.reason).toContain("Discord Administrator");
+    }
   });
 });

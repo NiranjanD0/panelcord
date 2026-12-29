@@ -32,6 +32,10 @@ export const PERMISSION_ACTIONS = {
   DASHBOARD_VIEW: "dashboard.view",
   DASHBOARD_REFRESH: "dashboard.refresh",
   DASHBOARD_SELECT_SERVER: "dashboard.select_server",
+  MONITOR_VIEW: "monitor.view",
+  MONITOR_MANAGE: "monitor.manage",
+  ALERTS_VIEW: "alerts.view",
+  ALERTS_MANAGE: "alerts.manage",
 } as const;
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[keyof typeof PERMISSION_ACTIONS];
@@ -41,7 +45,8 @@ export type PermissionOverrideEffect = "GRANT" | "DENY";
 
 export interface PermissionDefinition {
   readonly action: PermissionAction;
-  readonly category: "panel" | "server" | "power" | "permissions" | "audit" | "dashboard";
+  readonly category:
+    "panel" | "server" | "power" | "permissions" | "audit" | "dashboard" | "monitoring" | "alerts";
   readonly description: string;
   readonly sensitive: boolean;
   readonly defaultLevels: readonly PanelCordPermissionLevel[];
@@ -201,6 +206,34 @@ export const PERMISSION_REGISTRY: Record<PermissionAction, PermissionDefinition>
     description: "Switch displayed servers on interactive dashboards",
     sensitive: false,
     defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
+  },
+  [PERMISSION_ACTIONS.MONITOR_VIEW]: {
+    action: PERMISSION_ACTIONS.MONITOR_VIEW,
+    category: "monitoring",
+    description: "View adaptive monitoring status, subscriptions and interval settings",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
+  },
+  [PERMISSION_ACTIONS.MONITOR_MANAGE]: {
+    action: PERMISSION_ACTIONS.MONITOR_MANAGE,
+    category: "monitoring",
+    description: "Configure, enable and disable server monitoring",
+    sensitive: true,
+    defaultLevels: ["ADMIN"],
+  },
+  [PERMISSION_ACTIONS.ALERTS_VIEW]: {
+    action: PERMISSION_ACTIONS.ALERTS_VIEW,
+    category: "alerts",
+    description: "View alert configurations, thresholds and notification channels",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR", "VIEWER"],
+  },
+  [PERMISSION_ACTIONS.ALERTS_MANAGE]: {
+    action: PERMISSION_ACTIONS.ALERTS_MANAGE,
+    category: "alerts",
+    description: "Configure alert channels, thresholds, lifecycle toggles and test notifications",
+    sensitive: true,
+    defaultLevels: ["ADMIN"],
   },
 };
 

@@ -4,6 +4,7 @@ import type { PrismaClient } from "../../database/generated/client.js";
 import { CredentialEncryptionService } from "./encryptionService.js";
 import { PanelConnectionService } from "./connectionService.js";
 import { PterodactylClient } from "./client.js";
+import { domainEvents } from "../domainEvents.js";
 import { validateAndNormalizePanelUrl, type UrlValidationOptions } from "./security.js";
 import {
   PanelConnectionNotFoundError,
@@ -293,6 +294,8 @@ export class PanelCredentialService {
         id: validConnectionId,
       },
     });
+
+    domainEvents.emitPanelDisconnected(validGuildId, validConnectionId);
   }
 
   /**

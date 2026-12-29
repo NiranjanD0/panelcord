@@ -177,12 +177,22 @@ export class ServerDetailService {
     options?: GetServerWithResourcesOptions,
   ): Promise<NormalizedServerDetails> {
     const server = await this.getServerDetails(identifier);
+    return this.getResourcesForServer(server, options);
+  }
 
+  /**
+   * Fetches live resource utilization using previously cached server metadata,
+   * reusing exact lifecycle and Wings daemon failure classification rules.
+   */
+  public async getResourcesForServer(
+    server: NormalizedServer,
+    options?: GetServerWithResourcesOptions,
+  ): Promise<NormalizedServerDetails> {
     let resources: NormalizedServerResources | null = null;
     let resourcesUnavailableReason: string | null = null;
 
     try {
-      resources = await this.getServerResources(identifier, server.limits);
+      resources = await this.getServerResources(server.identifier, server.limits);
     } catch (error) {
       if (options?.throwOnResourceError) {
         throw error;
@@ -259,5 +269,14 @@ export class ServerDetailService {
   ): Promise<NormalizedServerDetails> {
     const service = new ServerDetailService(client);
     return service.getServerWithResources(identifier, options);
+  }
+
+  public static async getResourcesForCachedServer(
+    client: PterodactylClient,
+    server: NormalizedServer,
+    options?: GetServerWithResourcesOptions,
+  ): Promise<NormalizedServerDetails> {
+    const service = new ServerDetailService(client);
+    return service.getResourcesForServer(server, options);
   }
 }

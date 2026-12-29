@@ -8,10 +8,12 @@ import {
   permissionsCommand,
   auditCommand,
   dashboardCommand,
+  monitorCommand,
+  alertsCommand,
 } from "../src/commands/index.js";
 
 describe("Slash Commands", () => {
-  it("registers ping, about, panel, server, permissions, audit, and dashboard commands", () => {
+  it("registers ping, about, panel, server, permissions, audit, dashboard, monitor, and alerts commands", () => {
     expect(commands).toContain(pingCommand);
     expect(commands).toContain(aboutCommand);
     expect(commands).toContain(panelCommand);
@@ -19,9 +21,11 @@ describe("Slash Commands", () => {
     expect(commands).toContain(permissionsCommand);
     expect(commands).toContain(auditCommand);
     expect(commands).toContain(dashboardCommand);
+    expect(commands).toContain(monitorCommand);
+    expect(commands).toContain(alertsCommand);
   });
 
-  it("ensures permissions, audit, and dashboard commands expose expected subcommands", () => {
+  it("ensures permissions, audit, dashboard, monitor, and alerts commands expose expected subcommands", () => {
     const permSubs = permissionsCommand.data.toJSON().options?.map((o) => o.name) ?? [];
     expect(permSubs).toEqual(
       expect.arrayContaining(["setup", "grant", "revoke", "list", "check", "reset"]),
@@ -31,6 +35,14 @@ describe("Slash Commands", () => {
     const dashSubs = dashboardCommand.data.toJSON().options?.map((o) => o.name) ?? [];
     expect(dashSubs).toEqual(
       expect.arrayContaining(["setup", "list", "refresh", "settings", "remove"]),
+    );
+    const monSubs = monitorCommand.data.toJSON().options?.map((o) => o.name) ?? [];
+    expect(monSubs).toEqual(
+      expect.arrayContaining(["setup", "enable", "disable", "status", "settings", "list"]),
+    );
+    const alertSubs = alertsCommand.data.toJSON().options?.map((o) => o.name) ?? [];
+    expect(alertSubs).toEqual(
+      expect.arrayContaining(["setup", "list", "settings", "enable", "disable", "test"]),
     );
   });
 

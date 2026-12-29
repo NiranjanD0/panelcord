@@ -15,6 +15,7 @@ import {
   PterodactylValidationError,
 } from "./pterodactyl/errors/index.js";
 import { logger } from "../utils/logger.js";
+import { domainEvents } from "./domainEvents.js";
 
 export interface ActivePowerLockInfo {
   guildId: string;
@@ -152,10 +153,13 @@ export class ServerPowerService {
       (client) => ServerDetailService.getServerWithResources(client, mapping.pterodactylServerId),
     );
 
+    const observedAt = new Date();
+    domainEvents.emitServerActivity(guildId, mappingId, observedAt);
+
     return {
       mapping,
       details,
-      observedAt: new Date(),
+      observedAt,
     };
   }
 
@@ -264,6 +268,10 @@ export class ServerPowerService {
             },
             "Pterodactyl power signal accepted",
           );
+
+          const acceptedAt = new Date();
+          domainEvents.emitServerActivity(guildId, mapping.id, acceptedAt);
+          domainEvents.emitServerPowerAccepted(guildId, mapping.id, signal, acceptedAt);
 
           return {
             outcome: "accepted",

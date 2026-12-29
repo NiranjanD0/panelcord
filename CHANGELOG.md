@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- **Database Schema & Migration (`prisma/schema.prisma`, `prisma/migrations/20261230050000_add_monitoring_and_alerts/migration.sql`)**:
+  - Added `GuildMonitoringConfig`, `MonitoringSubscription`, `AlertConfig`, and `AlertState` with composite guild-owned foreign keys to `ServerMapping(id, guildId) ON DELETE CASCADE`, SQL `CHECK` constraints on bounded polling intervals and alert thresholds, and unique guild/scope invariants.
+- **Centralized Adaptive Monitoring & Shared Telemetry Cache (`src/services/monitoringSchedulerService.ts`, `src/services/telemetryCacheService.ts`)**:
+  - Implemented a single centralized jittered scheduler adapting polling intervals across `starting`/`stopping` (20s), active running (30s), idle running (60s), offline (120s), suspended (300s), metadata refresh (300s), and unreachable exponential backoff respecting upstream `Retry-After` delays.
+  - Added `TelemetryCacheService` (bounded LRU, strict `(guildId, panelConnectionId, serverMappingId)` scoping, valid counter-delta RX/TX rate calculation ignoring resets/missing counters, and stale-marked last-known metric preservation).
+  - Deduplicated polling across active dashboards and monitoring subscriptions and decoupled message edit cadence (`dashboardEditSec` default 45s) while prioritizing updates after accepted power actions.
+- **Lifecycle & Threshold Alerting and Bounded Delivery (`src/services/alertService.ts`, `src/services/notificationDeliveryService.ts`)**:
+  - Implemented initial-observation suppression, power-signal correlation (`stop`/`restart`/`kill`) to distinguish intentional stops from unexpected shutdowns, unreachable vs offline separation, sustained CPU allocation vs unlimited raw/MiB thresholds, hysteresis recovery, and persisted deduplication/cooldown state.
+  - Built bounded queue-isolated `NotificationDeliveryService` with destination channel privacy/permission revalidation, strict `allowedMentions` role filtering, and non-recursive failure recording.
+- **Slash Commands & RBAC Extensions (`src/commands/monitor.ts`, `src/commands/alerts.ts`, `src/services/monitoringWorkflowService.ts`, `src/services/alertWorkflowService.ts`, `src/services/permissions/types.ts`)**:
+  - Implemented `/monitor setup|enable|disable|status|settings|list` and `/alerts setup|list|settings|enable|disable|test` with autocomplete filtered by `server.view` access and full audit logging.
+  - Added `monitor.view`, `monitor.manage`, `alerts.view`, and `alerts.manage` RBAC permissions and allowlisted audit metadata keys.
+
+### Security & Reliability Fixes
+
+- **Proactive Dashboard Privacy Enforcement (`src/services/dashboardService.ts`, `src/events/dashboardPrivacySync.ts`, `src/services/domainEvents.ts`)**:
+  - Removed timestamps from `DashboardService` content-hash deduplication so timestamp advances alone do not cause redundant Discord message edits, and added concurrent server-selection overwrite guards before message updates.
+  - Strengthened `validateChannelAndAudienceSafety` to check explicit `USER DENY` overrides, combined role permissions on cached members, and Discord `Administrator` channel visibility bypasses, with best-effort owner fallback notice if redaction fails without an audit channel.
+  - Added reactive Discord gateway listeners (`channelUpdate`, `channelDelete`, `guildRoleUpdate`, `guildRoleDelete`, `guildMemberUpdate`), immediate domain-event revalidation on RBAC/unlink/panel-disconnect changes, and bounded periodic reconciliation in the monitoring scheduler.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added
