@@ -8,6 +8,7 @@ import { auditCommand } from "./audit.js";
 import { dashboardCommand } from "./dashboard.js";
 import { monitorCommand } from "./monitor.js";
 import { alertsCommand } from "./alerts.js";
+import { consoleCommand } from "./console.js";
 
 export const commands: Command[] = [
   pingCommand,
@@ -19,6 +20,7 @@ export const commands: Command[] = [
   dashboardCommand,
   monitorCommand,
   alertsCommand,
+  consoleCommand,
 ];
 
 export {
@@ -31,4 +33,5 @@ export {
   dashboardCommand,
   monitorCommand,
   alertsCommand,
+  consoleCommand,
 };

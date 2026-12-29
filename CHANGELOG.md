@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-30
+
+### Added
+
+- **Console Command Execution & Bounded Recent Logs (`src/commands/console.ts`, `src/services/consoleService.ts`, `src/services/consoleWorkflowService.ts`, `src/services/consoleFormatting.ts`)**:
+  - Implemented `/console command [server] [command]` targeting `POST /api/client/servers/{server}/command` (`{ command }`, expecting HTTP 204 acceptance) with strict single-line control-character/length validation, non-retry safety (`retryUnsafeMethods: false`), explicit uncertain timeout classification, and ephemeral confirmations.
+  - Implemented `/console logs [server] [lines]` using `GET /api/client/servers/{server}/websocket` + short-lived on-demand Wings WebSocket (`auth` -> `auth success` -> `send logs` -> `console output`) with immediate close after bounded retrieval (50 default lines, 200 max, 256 KiB raw frame cap).
+  - Implemented ANSI/control stripping, Markdown code-block breakout sanitization, `@everyone`/`@here`/ID mention neutralization, known secret/token redaction, and in-memory `.txt` attachment fallback when output exceeds inline limits.
+- **WebSocket & Network SSRF Hardening (`src/services/pterodactyl/websocketSecurity.ts`, `src/services/pterodactyl/security.ts`, `src/services/pterodactyl/endpoints/servers.ts`)**:
+  - Added `validateAndResolveWebsocketUrl` verifying `wss://` (allowing `ws://` only alongside `allowPrivateNetworks` + HTTP panels), blocking embedded credentials/CRLF, resolving DNS records upfront to reject private/loopback/link-local/metadata destinations, never forwarding Panel API keys to Wings, and scrubbing temporary WebSocket JWTs from errors.
+  - Hardened `isBlockedHost` with IPv4-mapped IPv6 dotted/hex unwrapping (`::ffff:...`), `0.0.0.0/8`, and full `fe80::/10` link-local matching.
+- **Console RBAC, Audit & Concurrency Controls (`src/services/permissions/types.ts`, `src/services/auditService.ts`, `src/index.ts`)**:
+  - Added `console.command` and `console.logs` permissions (enabled by default for `ADMIN` and `OPERATOR`, denied by default for `VIEWER`).
+  - Added global/per-panel/per-server WebSocket and command concurrency caps, per-user cooldowns, duplicate interaction guards, graceful WebSocket cancellation on shutdown, and fail-closed two-phase audit logging (never storing raw command strings, arguments, JWTs, or console log output).
+- **Phase 03 Integration Tests & Stress Verification (`tests/consoleService.test.ts`, `tests/integrationPhase3E2E.test.ts`)**:
+  - Added full end-to-end Workflows A–G integration coverage and a deterministic multi-guild/multi-panel stress suite verifying global/per-panel/WebSocket bounds and clean shutdown.
+
+### Security & Integration Audit Fixes
+
+- **Unified Process-Local Power & Console Operation Locking (`src/services/serverPowerService.ts`, `src/services/serverWorkflowService.ts`, `src/services/dashboardService.ts`, `src/services/dashboardWorkflowService.ts`, `src/services/consoleService.ts`)**:
+  - Shared `serverPowerService` singleton across `/server`, `/dashboard`, and `/console` workflows (preserving DI overrides for isolated tests) and added `getActiveLock()` coordination so in-flight power transitions cleanly block conflicting console command/log requests.
+- **Logger Redaction Hardening (`src/utils/logger.ts`)**:
+  - Added `wsToken`, `jwt`, `*.wsToken`, and `*.jwt` to Pino's redaction path list.
+
 ## [0.14.0] - 2026-12-30
 
 ### Added

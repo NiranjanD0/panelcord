@@ -27,18 +27,37 @@ export function isBlockedHost(
   hostname: string,
   options?: { allowPrivateNetworks?: boolean },
 ): boolean {
-  const cleanHost = hostname
+  let cleanHost = hostname
     .toLowerCase()
     .trim()
-    .replace(/^\[|\]$/g, "");
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
+
+  // Unwrap IPv4-mapped IPv6 dotted-quad form (::ffff:127.0.0.1 / ::ffff:169.254.169.254)
+  if (cleanHost.startsWith("::ffff:") && cleanHost.includes(".")) {
+    cleanHost = cleanHost.slice("::ffff:".length);
+  }
+
+  // Unwrap IPv4-mapped IPv6 hex form (::ffff:7f00:1 / ::ffff:a9fe:a9fe)
+  const mappedHex = cleanHost.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex && mappedHex[1] && mappedHex[2]) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    cleanHost = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
 
   // 1. Direct Cloud Metadata match (NEVER ALLOWED)
   if (BLOCKED_HOSTNAMES.has(cleanHost)) {
     return true;
   }
 
-  // 2. Unspecified / Broadcast addresses (NEVER ALLOWED)
-  if (cleanHost === "0.0.0.0" || cleanHost === "::" || cleanHost === "255.255.255.255") {
+  // 2. Unspecified / Broadcast / This-network addresses (NEVER ALLOWED)
+  if (
+    cleanHost === "0.0.0.0" ||
+    cleanHost.startsWith("0.") ||
+    cleanHost === "::" ||
+    cleanHost === "255.255.255.255"
+  ) {
     return true;
   }
 
@@ -47,8 +66,8 @@ export function isBlockedHost(
     return true;
   }
 
-  // 4. IPv6 Link-Local (fe80::/10) and Multicast (ff00::/8) (NEVER ALLOWED)
-  if (cleanHost.startsWith("fe80:") || cleanHost.startsWith("ff")) {
+  // 4. IPv6 Link-Local (fe80::/10 => fe80..febf) and Multicast (ff00::/8) (NEVER ALLOWED)
+  if (/^fe[89ab][0-9a-f]:/.test(cleanHost) || cleanHost.startsWith("ff")) {
     return true;
   }
 

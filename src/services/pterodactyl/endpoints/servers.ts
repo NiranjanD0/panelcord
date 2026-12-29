@@ -1,10 +1,13 @@
 import {
   POWER_SIGNALS,
+  validateConsoleCommand,
   type PterodactylHttpClient,
   type PterodactylFractalList,
   type PterodactylFractalItem,
   type PterodactylServerAttributes,
   type PterodactylResourceStatsAttributes,
+  type PterodactylWebsocketDetails,
+  type PterodactylWebsocketResponse,
   type GetServersParams,
   type PowerSignal,
 } from "../types/index.js";
@@ -234,6 +237,60 @@ export class ServersEndpoint {
       { signal: validSignal },
       { retryUnsafeMethods: false },
     );
+  }
+
+  /**
+   * Submits a console command to a running Pterodactyl server.
+   * Endpoint: POST /api/client/servers/{server}/command (`control.console` permission).
+   *
+   * Strictly non-idempotent: never automatically retried on network/timeout failure.
+   */
+  public async sendConsoleCommand(serverIdentifier: string, command: string): Promise<void> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const validCommand = validateConsoleCommand(command);
+
+    await this.client.post<void>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/command`,
+      { command: validCommand },
+      { retryUnsafeMethods: false },
+    );
+  }
+
+  /**
+   * Fetches short-lived WebSocket authentication token and Wings endpoint URL.
+   * Endpoint: GET /api/client/servers/{server}/websocket (`websocket.connect` permission).
+   *
+   * Callers must validate the returned socket URL against SSRF policy before connecting
+   * and never log or expose the returned JWT token.
+   */
+  public async getWebsocketDetails(serverIdentifier: string): Promise<PterodactylWebsocketDetails> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const response = await this.client.get<PterodactylWebsocketResponse>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/websocket`,
+    );
+
+    const data =
+      response && typeof response === "object"
+        ? (response as unknown as { data?: Record<string, unknown> }).data
+        : null;
+
+    if (
+      !data ||
+      typeof data !== "object" ||
+      typeof data.token !== "string" ||
+      data.token.trim().length === 0 ||
+      typeof data.socket !== "string" ||
+      data.socket.trim().length === 0
+    ) {
+      throw new PterodactylInvalidResponseError(
+        "Expected valid WebSocket token and socket URL from GET /api/client/servers/{server}/websocket.",
+      );
+    }
+
+    return {
+      token: data.token.trim(),
+      socket: data.socket.trim(),
+    };
   }
 
   private validateServerListResponse(

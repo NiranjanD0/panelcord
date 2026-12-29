@@ -9,6 +9,7 @@ import { sharedAuditService } from "./services/auditService.js";
 import { sharedDashboardService } from "./services/dashboardService.js";
 import { sharedMonitoringScheduler } from "./services/monitoringSchedulerService.js";
 import { sharedNotificationDeliveryService } from "./services/notificationDeliveryService.js";
+import { sharedConsoleService } from "./services/consoleService.js";
 import { clearPendingPrivacySyncTimers } from "./events/dashboardPrivacySync.js";
 
 async function main(): Promise<void> {
@@ -72,6 +73,7 @@ async function main(): Promise<void> {
       sharedDashboardService.unbindDomainEvents();
       await sharedMonitoringScheduler.stop();
       sharedNotificationDeliveryService.stop();
+      sharedConsoleService.stop();
       logger.info("Adaptive monitoring scheduler and notification queue stopped.");
     } catch (schedErr) {
       logger.error({ error: schedErr }, "Error stopping monitoring scheduler during shutdown.");

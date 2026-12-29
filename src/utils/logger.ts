@@ -21,6 +21,8 @@ export const logger = pino({
   redact: {
     paths: [
       "token",
+      "wsToken",
+      "jwt",
       "DISCORD_TOKEN",
       "password",
       "secret",
@@ -33,6 +35,8 @@ export const logger = pino({
       "encryptionAuthTag",
       "masterKey",
       "*.token",
+      "*.wsToken",
+      "*.jwt",
       "*.password",
       "*.secret",
       "*.authorization",

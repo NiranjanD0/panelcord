@@ -135,6 +135,20 @@ export class ServerPowerService {
     return { acquired: true, keys };
   }
 
+  /**
+   * Returns active power lock info if an operation targeting the same server or underlying
+   * origin+UUID is currently executing in this process.
+   */
+  public getActiveLock(mapping: ServerMappingWithPanel): ActivePowerLockInfo | null {
+    for (const key of this.getServerLockKeys(mapping)) {
+      const existing = this.activeLocks.get(key);
+      if (existing) {
+        return { ...existing };
+      }
+    }
+    return null;
+  }
+
   private releaseServerLock(keys: string[]): void {
     for (const key of keys) {
       this.activeLocks.delete(key);

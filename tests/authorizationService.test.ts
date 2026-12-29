@@ -161,6 +161,8 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.DASHBOARD_SELECT_SERVER,
           PERMISSION_ACTIONS.MONITOR_VIEW,
           PERMISSION_ACTIONS.ALERTS_VIEW,
+          PERMISSION_ACTIONS.CONSOLE_COMMAND,
+          PERMISSION_ACTIONS.CONSOLE_LOGS,
         ].sort(),
       );
       expect(opSummary.deniedActions).toContain(PERMISSION_ACTIONS.SERVER_POWER_KILL);
@@ -190,6 +192,8 @@ describe("AuthorizationService & RBAC Precedence (Phase 03.5)", () => {
           PERMISSION_ACTIONS.ALERTS_VIEW,
         ].sort(),
       );
+      expect(viewerSummary.deniedActions).toContain(PERMISSION_ACTIONS.CONSOLE_COMMAND);
+      expect(viewerSummary.deniedActions).toContain(PERMISSION_ACTIONS.CONSOLE_LOGS);
     });
 
     it("fails closed on unknown/unregistered permission actions and missing contexts", async () => {

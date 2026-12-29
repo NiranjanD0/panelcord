@@ -24,6 +24,7 @@ import {
 } from "./serverMappingService.js";
 import {
   ServerPowerService,
+  serverPowerService,
   type PowerActionResult,
   type ServerInspectionResult,
 } from "./serverPowerService.js";
@@ -416,10 +417,12 @@ export class ServerWorkflowService {
     this.mappingService = options?.mappingService ?? new ServerMappingService();
     this.powerService =
       options?.powerService ??
-      new ServerPowerService({
-        credentialService: this.credentialService,
-        mappingService: this.mappingService,
-      });
+      (!options?.credentialService && !options?.mappingService
+        ? serverPowerService
+        : new ServerPowerService({
+            credentialService: this.credentialService,
+            mappingService: this.mappingService,
+          }));
     this.sessionStore = options?.sessionStore ?? new BoundedSessionStore();
     this.authService = options?.authService ?? sharedAuthService;
     this.auditService = options?.auditService ?? sharedAuditService;

@@ -35,7 +35,7 @@ import {
   type DashboardRecord,
 } from "./dashboardService.js";
 import { ServerMappingService, type ServerMappingWithPanel } from "./serverMappingService.js";
-import { ServerPowerService } from "./serverPowerService.js";
+import { ServerPowerService, serverPowerService } from "./serverPowerService.js";
 import {
   PanelConnectionNotFoundError,
   PterodactylError,
@@ -138,9 +138,11 @@ export class DashboardWorkflowService {
     this.mappingService = options?.mappingService ?? new ServerMappingService();
     this.powerService =
       options?.powerService ??
-      new ServerPowerService({
-        mappingService: this.mappingService,
-      });
+      (!options?.mappingService
+        ? serverPowerService
+        : new ServerPowerService({
+            mappingService: this.mappingService,
+          }));
   }
 
   private async authorizeAction(

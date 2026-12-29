@@ -25,7 +25,11 @@ import {
 import { AuditPersistenceError, AuditService, sharedAuditService } from "./auditService.js";
 import { PERMISSION_ACTIONS } from "./permissions/types.js";
 import { ServerMappingService, type ServerMappingWithPanel } from "./serverMappingService.js";
-import { ServerPowerService, type ServerInspectionResult } from "./serverPowerService.js";
+import {
+  ServerPowerService,
+  serverPowerService,
+  type ServerInspectionResult,
+} from "./serverPowerService.js";
 import type { TelemetrySnapshot } from "./telemetryCacheService.js";
 import { domainEvents } from "./domainEvents.js";
 import {
@@ -242,9 +246,11 @@ export class DashboardService {
     this.mappingService = options?.mappingService ?? new ServerMappingService();
     this.powerService =
       options?.powerService ??
-      new ServerPowerService({
-        mappingService: this.mappingService,
-      });
+      (!options?.mappingService
+        ? serverPowerService
+        : new ServerPowerService({
+            mappingService: this.mappingService,
+          }));
     this.client = options?.client;
   }
 

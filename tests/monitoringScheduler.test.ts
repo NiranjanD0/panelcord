@@ -134,11 +134,27 @@ describe("MonitoringSchedulerService & Adaptive Engine Stress (Phase 03.7)", () 
     await scheduler.runTick(580_000, true);
     expect(scheduler.getTargetSnapshot("map-1")?.nextPollAt).toBe(880_000);
 
-    // HTTP 429 Retry-After: 90s must override 30s initial backoff
+    // HTTP 429 Retry-After exceeding maxBackoffSec (e.g. 900s > 600s) MUST NOT be shortened!
     mode = "rate_limit";
     await scheduler.runTick(880_000, true);
     expect(scheduler.getTargetSnapshot("map-1")?.consecutiveFailures).toBe(1);
     expect(scheduler.getTargetSnapshot("map-1")?.nextPollAt).toBe(880_000 + 90_000);
+
+    // Override fetcher to return Retry-After = 900s (> maxBackoffSec 600s) -> must wait full 900s
+    const longScheduler = new MonitoringSchedulerService({
+      prismaClient: db.prisma,
+      telemetryCache,
+      alertService,
+      dashboardService,
+      jitterFactor: 0,
+      fetcher: async () => {
+        throw new PterodactylRateLimitError("Too Many Requests", { retryAfterSeconds: 900 });
+      },
+    });
+    await longScheduler.syncTargets(1000);
+    await longScheduler.runTick(1000, true);
+    expect(longScheduler.getTargetSnapshot("map-1")?.nextPollAt).toBe(1000 + 900_000);
+    await longScheduler.stop();
 
     // Recovery resets failure count cleanly
     mode = "running";

@@ -36,6 +36,8 @@ export const PERMISSION_ACTIONS = {
   MONITOR_MANAGE: "monitor.manage",
   ALERTS_VIEW: "alerts.view",
   ALERTS_MANAGE: "alerts.manage",
+  CONSOLE_COMMAND: "console.command",
+  CONSOLE_LOGS: "console.logs",
 } as const;
 
 export type PermissionAction = (typeof PERMISSION_ACTIONS)[keyof typeof PERMISSION_ACTIONS];
@@ -46,7 +48,15 @@ export type PermissionOverrideEffect = "GRANT" | "DENY";
 export interface PermissionDefinition {
   readonly action: PermissionAction;
   readonly category:
-    "panel" | "server" | "power" | "permissions" | "audit" | "dashboard" | "monitoring" | "alerts";
+    | "panel"
+    | "server"
+    | "power"
+    | "permissions"
+    | "audit"
+    | "dashboard"
+    | "monitoring"
+    | "alerts"
+    | "console";
   readonly description: string;
   readonly sensitive: boolean;
   readonly defaultLevels: readonly PanelCordPermissionLevel[];
@@ -234,6 +244,20 @@ export const PERMISSION_REGISTRY: Record<PermissionAction, PermissionDefinition>
     description: "Configure alert channels, thresholds, lifecycle toggles and test notifications",
     sensitive: true,
     defaultLevels: ["ADMIN"],
+  },
+  [PERMISSION_ACTIONS.CONSOLE_COMMAND]: {
+    action: PERMISSION_ACTIONS.CONSOLE_COMMAND,
+    category: "console",
+    description: "Submit console commands to authorized running servers",
+    sensitive: true,
+    defaultLevels: ["ADMIN", "OPERATOR"],
+  },
+  [PERMISSION_ACTIONS.CONSOLE_LOGS]: {
+    action: PERMISSION_ACTIONS.CONSOLE_LOGS,
+    category: "console",
+    description: "Retrieve bounded recent console logs for authorized servers",
+    sensitive: false,
+    defaultLevels: ["ADMIN", "OPERATOR"],
   },
 };
 

@@ -88,6 +88,11 @@ const ALLOWED_METADATA_KEYS = new Set<string>([
   "testAlert",
   "notifyType",
   "redactedCount",
+  "lineCount",
+  "truncated",
+  "attachmentUsed",
+  "bytesReturned",
+  "consoleOutcome",
 ]);
 
 export class AuditPersistenceError extends Error {
