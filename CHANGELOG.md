@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- **Pterodactyl Power Endpoint (`src/services/pterodactyl/endpoints/servers.ts`, `src/services/pterodactyl/types/server.ts`)**:
+  - Added typed `sendPowerSignal(serverIdentifier, signal)` targeting `POST /api/client/servers/{server}/power` for `start`, `stop`, `restart`, and `kill` signals.
+  - Enforced server identifier & signal validation and strictly disabled unsafe POST retries (`retryUnsafeMethods: false`).
+- **Server Power & Telemetry Service (`src/services/serverPowerService.ts`, `src/services/pterodactyl/serverDetailService.ts`)**:
+  - Implemented `ServerPowerService` handling guild-scoped server inspection (`inspectServer`), kill eligibility pre-checks (`checkKillEligibility`), and state-validated power execution (`executePowerAction`).
+  - Added process-local conflict locking across both connection+identifier and normalized panel-origin+UUID keys to prevent simultaneous conflicting power actions even across duplicate mappings.
+  - Distinguished request acceptance from live server state changes, pre-check failures from ambiguous POST dispatch failures (`outcome: "uncertain"`), and missing/malformed metrics (`missingMetrics`) from true zero metrics.
+- **Discord Server Management Commands (`src/commands/server.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Implemented `/server status`, `/server resources`, `/server start`, `/server stop`, `/server restart`, and `/server kill` reusing `ServerMappingService` selection, autocomplete, and ambiguous-name disambiguation.
+  - Added explicit Discord button confirmation for `/server kill` with data-loss warning, user/guild/session binding, permission & mapping revalidation on confirmation, replay protection, and cancellation support.
+
 ## [0.10.1] - 2026-12-30
 
 ### Fixed

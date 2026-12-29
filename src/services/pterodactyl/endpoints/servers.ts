@@ -1,10 +1,12 @@
-import type {
-  PterodactylHttpClient,
-  PterodactylFractalList,
-  PterodactylFractalItem,
-  PterodactylServerAttributes,
-  PterodactylResourceStatsAttributes,
-  GetServersParams,
+import {
+  POWER_SIGNALS,
+  type PterodactylHttpClient,
+  type PterodactylFractalList,
+  type PterodactylFractalItem,
+  type PterodactylServerAttributes,
+  type PterodactylResourceStatsAttributes,
+  type GetServersParams,
+  type PowerSignal,
 } from "../types/index.js";
 import { PterodactylInvalidResponseError, PterodactylValidationError } from "../errors/index.js";
 
@@ -126,6 +128,18 @@ export function validateServerIdentifier(identifier: string): string {
   return clean;
 }
 
+/**
+ * Validates that a power signal is one of the allowed Pterodactyl Client API signals.
+ */
+export function validatePowerSignal(signal: string): PowerSignal {
+  if (typeof signal !== "string" || !POWER_SIGNALS.includes(signal as PowerSignal)) {
+    throw new PterodactylValidationError(
+      `Invalid power signal: "${String(signal)}". Allowed signals: ${POWER_SIGNALS.join(", ")}.`,
+    );
+  }
+  return signal as PowerSignal;
+}
+
 export class ServersEndpoint {
   constructor(private readonly client: PterodactylHttpClient) {}
 
@@ -204,6 +218,23 @@ export class ServersEndpoint {
 
     this.validateResourceStatsResponse(response);
     return response;
+  }
+
+  /**
+   * Sends a power signal (start, stop, restart, kill) to a Pterodactyl server.
+   * Endpoint: POST /api/client/servers/{server}/power
+   *
+   * Strictly non-idempotent: never automatically retried on network/timeout failure.
+   */
+  public async sendPowerSignal(serverIdentifier: string, signal: PowerSignal): Promise<void> {
+    const cleanId = validateServerIdentifier(serverIdentifier);
+    const validSignal = validatePowerSignal(signal);
+
+    await this.client.post<void>(
+      `/api/client/servers/${encodeURIComponent(cleanId)}/power`,
+      { signal: validSignal },
+      { retryUnsafeMethods: false },
+    );
   }
 
   private validateServerListResponse(

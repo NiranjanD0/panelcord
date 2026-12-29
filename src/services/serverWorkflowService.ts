@@ -24,12 +24,21 @@ import {
   type ServerMappingWithPanel,
 } from "./serverMappingService.js";
 import {
+  ServerPowerService,
+  type PowerActionResult,
+  type ServerInspectionResult,
+} from "./serverPowerService.js";
+import {
   formatBytes,
   formatCpu,
   formatMemoryUsage,
   formatUptime,
 } from "./pterodactyl/types/resources.js";
-import type { NormalizedServer, NormalizedServerDetails } from "./pterodactyl/types/index.js";
+import type {
+  NormalizedServer,
+  NormalizedServerDetails,
+  PowerSignal,
+} from "./pterodactyl/types/index.js";
 import type { PanelConnectionMetadata } from "./pterodactyl/types/credential.js";
 import {
   AmbiguousServerMappingError,
@@ -64,8 +73,57 @@ export const PICKER_PAGE_SIZE = 25;
 export const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_MAX_SESSIONS = 500;
 
-export type ServerPermissionAction = "view" | "discover" | "manage";
+export type ServerPermissionAction =
+  "view" | "discover" | "manage" | "status" | "resources" | "start" | "stop" | "restart" | "kill";
+export type ServerPickerPurpose =
+  "unlink" | "info" | "status" | "resources" | "start" | "stop" | "restart" | "kill";
 export type LinkMode = "all" | "select";
+
+const PICKER_ACTION_MAP: Record<ServerPickerPurpose, ServerPermissionAction> = {
+  unlink: "manage",
+  info: "view",
+  status: "status",
+  resources: "resources",
+  start: "start",
+  stop: "stop",
+  restart: "restart",
+  kill: "kill",
+};
+
+const PICKER_PROMPT_MAP: Record<ServerPickerPurpose, { placeholder: string; prompt: string }> = {
+  unlink: {
+    placeholder: "Select a linked server to unlink...",
+    prompt: "Select a linked server to unlink:",
+  },
+  info: {
+    placeholder: "Select a linked server to inspect...",
+    prompt: "Select a linked server to inspect:",
+  },
+  status: {
+    placeholder: "Select a linked server to check status...",
+    prompt: "Select a linked server to check live status:",
+  },
+  resources: {
+    placeholder: "Select a linked server to inspect resources...",
+    prompt: "Select a linked server to inspect resource usage:",
+  },
+  start: {
+    placeholder: "Select a linked server to start...",
+    prompt: "Select a linked server to start:",
+  },
+  stop: {
+    placeholder: "Select a linked server to stop...",
+    prompt: "Select a linked server to stop:",
+  },
+  restart: {
+    placeholder: "Select a linked server to restart...",
+    prompt: "Select a linked server to restart:",
+  },
+  kill: {
+    placeholder: "Select a linked server to terminate...",
+    prompt: "Select a linked server to forcefully terminate (kill):",
+  },
+};
 
 interface BaseSession {
   userId: string;
@@ -115,7 +173,7 @@ interface LinkWorkflowSession extends BaseSession {
 
 interface ServerPickerSession extends BaseSession {
   kind: "server_pick";
-  purpose: "unlink" | "info";
+  purpose: ServerPickerPurpose;
   mappings: ServerMappingWithPanel[];
   page: number;
 }
@@ -125,6 +183,12 @@ interface UnlinkConfirmSession extends BaseSession {
   mapping: ServerMappingWithPanel;
 }
 
+interface KillConfirmSession extends BaseSession {
+  kind: "kill_confirm";
+  mapping: ServerMappingWithPanel;
+  currentState?: string;
+}
+
 type WorkflowSession =
   | DiscoverPanelPickerSession
   | DiscoverListSession
@@ -132,7 +196,8 @@ type WorkflowSession =
   | LinkPanelPickerSession
   | LinkWorkflowSession
   | ServerPickerSession
-  | UnlinkConfirmSession;
+  | UnlinkConfirmSession
+  | KillConfirmSession;
 
 type OmitSessionMeta<T> = T extends BaseSession ? Omit<T, "expiresAt" | "consumed"> : never;
 
@@ -290,23 +355,30 @@ export function truncateText(text: string | null | undefined, maxLength: number)
 export interface ServerWorkflowServiceOptions {
   credentialService?: PanelCredentialService;
   mappingService?: ServerMappingService;
+  powerService?: ServerPowerService;
   sessionStore?: BoundedSessionStore;
 }
 
 /**
- * Coordinates Discord-facing workflows for `/server discover`, `/server list`,
- * `/server link`, `/server unlink`, and `/server info`, keeping handlers thin and
- * enforcing multi-tenant isolation, RBAC-ready permission checks, and secret redaction.
+ * Coordinates Discord-facing workflows for `/server` discovery, linking, inspection,
+ * status monitoring snapshots, resource telemetry, and power management.
  */
 export class ServerWorkflowService {
   private readonly credentialService: PanelCredentialService;
   private readonly mappingService: ServerMappingService;
+  private readonly powerService: ServerPowerService;
   public readonly sessionStore: BoundedSessionStore;
   private readonly inFlightLinkOps = new Set<string>();
 
   constructor(options?: ServerWorkflowServiceOptions) {
     this.credentialService = options?.credentialService ?? new PanelCredentialService();
     this.mappingService = options?.mappingService ?? new ServerMappingService();
+    this.powerService =
+      options?.powerService ??
+      new ServerPowerService({
+        credentialService: this.credentialService,
+        mappingService: this.mappingService,
+      });
     this.sessionStore = options?.sessionStore ?? new BoundedSessionStore();
   }
 
@@ -378,7 +450,7 @@ export class ServerWorkflowService {
       await safeReply(
         interaction as unknown as RespondingInteraction,
         createErrorPayload(
-          "Please specify a valid subcommand (`discover`, `list`, `link`, `unlink`, or `info`).",
+          "Please specify a valid subcommand (`discover`, `list`, `link`, `unlink`, `info`, `status`, `resources`, `start`, `stop`, `restart`, or `kill`).",
           true,
         ),
       );
@@ -400,6 +472,18 @@ export class ServerWorkflowService {
         break;
       case "info":
         await this.handleInfoCommand(interaction);
+        break;
+      case "status":
+        await this.handleStatusCommand(interaction);
+        break;
+      case "resources":
+        await this.handleResourcesCommand(interaction);
+        break;
+      case "start":
+      case "stop":
+      case "restart":
+      case "kill":
+        await this.handlePowerCommand(interaction, subcommand);
         break;
       default:
         await safeReply(
@@ -1897,20 +1981,519 @@ export class ServerWorkflowService {
     return embed;
   }
 
+  // =========================================================================
+  // /server status, /server resources, /server start|stop|restart|kill
+  // =========================================================================
+
+  private async resolveTargetAndRun(
+    interaction: ChatInputCommandInteraction,
+    purpose: ServerPickerPurpose,
+    action: ServerPermissionAction,
+    operationLabel: string,
+    onResolved: (
+      mapping: ServerMappingWithPanel,
+      guildId: string,
+      userId: string,
+      useUpdate: boolean,
+    ) => Promise<void>,
+  ): Promise<void> {
+    const auth = await this.authorizeInteraction(interaction, action);
+    if (!auth.valid) return;
+
+    await safeDefer(interaction as unknown as RespondingInteraction, { ephemeral: true });
+
+    const query = interaction.options.getString("server")?.trim();
+
+    try {
+      if (!query) {
+        const all = await this.mappingService.listMappings(auth.guildId);
+        if (all.length === 0) {
+          await safeReply(
+            interaction as unknown as RespondingInteraction,
+            createInfoPayload(
+              "No servers are currently linked to this Discord server.\n\nUse `/server link` to link a server first.",
+              true,
+            ),
+          );
+          return;
+        }
+        if (all.length === 1) {
+          await onResolved(all[0]!, auth.guildId, auth.userId, false);
+          return;
+        }
+        await this.presentServerPicker(interaction, auth.userId, auth.guildId, purpose, all);
+        return;
+      }
+
+      try {
+        const mapping = await this.mappingService.resolveMapping(auth.guildId, query);
+        await onResolved(mapping, auth.guildId, auth.userId, false);
+      } catch (err) {
+        if (err instanceof AmbiguousServerMappingError) {
+          const all = await this.mappingService.listMappings(auth.guildId);
+          const matchingIds = new Set(err.matches.map((m) => m.id));
+          const candidates = all.filter((m) => matchingIds.has(m.id));
+          await this.presentServerPicker(
+            interaction,
+            auth.userId,
+            auth.guildId,
+            purpose,
+            candidates,
+            `Multiple servers match "${query}". Select the exact server:`,
+          );
+          return;
+        }
+        if (err instanceof ServerMappingNotFoundError) {
+          await safeReply(
+            interaction as unknown as RespondingInteraction,
+            createErrorPayload(`❌ No linked server found matching "${query}".`, true),
+          );
+          return;
+        }
+        throw err;
+      }
+    } catch (error) {
+      await this.replyWithSanitizedError(interaction, error, operationLabel, {
+        guildId: auth.guildId,
+      });
+    }
+  }
+
+  public async handleStatusCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    await this.resolveTargetAndRun(
+      interaction,
+      "status",
+      "status",
+      "check server status",
+      async (mapping, guildId, _userId, useUpdate) => {
+        await this.executeStatusAndRender(interaction, guildId, mapping, useUpdate);
+      },
+    );
+  }
+
+  public async handleResourcesCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    await this.resolveTargetAndRun(
+      interaction,
+      "resources",
+      "resources",
+      "inspect server resources",
+      async (mapping, guildId, _userId, useUpdate) => {
+        await this.executeResourcesAndRender(interaction, guildId, mapping, useUpdate);
+      },
+    );
+  }
+
+  public async handlePowerCommand(
+    interaction: ChatInputCommandInteraction,
+    signal: PowerSignal,
+  ): Promise<void> {
+    await this.resolveTargetAndRun(
+      interaction,
+      signal,
+      signal,
+      `${signal} server`,
+      async (mapping, guildId, userId, useUpdate) => {
+        if (signal === "kill") {
+          await this.prepareKillConfirmation(interaction, userId, guildId, mapping, useUpdate);
+          return;
+        }
+        await this.executePowerAndRender(interaction, guildId, mapping, signal, useUpdate);
+      },
+    );
+  }
+
+  private async executeStatusAndRender(
+    interaction: ChatInputCommandInteraction | StringSelectMenuInteraction,
+    guildId: string,
+    mapping: ServerMappingWithPanel,
+    useUpdate: boolean,
+  ): Promise<void> {
+    const inspection = await this.powerService.inspectServer(guildId, mapping.id);
+    const embed = this.buildServerStatusEmbed(inspection);
+
+    if (useUpdate) {
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        content: "",
+        embeds: [embed],
+        components: [],
+      });
+    } else {
+      await safeReply(interaction as unknown as RespondingInteraction, {
+        embeds: [embed],
+        ephemeral: true,
+      });
+    }
+  }
+
+  private async executeResourcesAndRender(
+    interaction: ChatInputCommandInteraction | StringSelectMenuInteraction,
+    guildId: string,
+    mapping: ServerMappingWithPanel,
+    useUpdate: boolean,
+  ): Promise<void> {
+    const inspection = await this.powerService.inspectServer(guildId, mapping.id);
+    const embed = this.buildServerResourcesEmbed(inspection);
+
+    if (useUpdate) {
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        content: "",
+        embeds: [embed],
+        components: [],
+      });
+    } else {
+      await safeReply(interaction as unknown as RespondingInteraction, {
+        embeds: [embed],
+        ephemeral: true,
+      });
+    }
+  }
+
+  private async executePowerAndRender(
+    interaction: ChatInputCommandInteraction | StringSelectMenuInteraction | ButtonInteraction,
+    guildId: string,
+    mapping: ServerMappingWithPanel,
+    signal: PowerSignal,
+    useUpdate: boolean,
+    confirmedKill = false,
+  ): Promise<void> {
+    const result = await this.powerService.executePowerAction(guildId, mapping.id, signal, {
+      confirmedKill,
+    });
+    const payload = this.buildPowerActionPayload(result);
+
+    if (useUpdate) {
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        content: payload.content ?? "",
+        embeds: payload.embeds ?? [],
+        components: [],
+      });
+    } else {
+      await safeReply(interaction as unknown as RespondingInteraction, {
+        ...payload,
+        ephemeral: true,
+      });
+    }
+  }
+
+  private async prepareKillConfirmation(
+    interaction: ChatInputCommandInteraction | StringSelectMenuInteraction,
+    userId: string,
+    guildId: string,
+    mapping: ServerMappingWithPanel,
+    useUpdate: boolean,
+  ): Promise<void> {
+    const eligibility = await this.powerService.checkKillEligibility(guildId, mapping.id);
+    if (!eligibility.eligible && eligibility.result) {
+      const payload = this.buildPowerActionPayload(eligibility.result);
+      if (useUpdate) {
+        await safeUpdate(interaction as unknown as RespondingInteraction, {
+          content: payload.content ?? "",
+          embeds: payload.embeds ?? [],
+          components: [],
+        });
+      } else {
+        await safeReply(interaction as unknown as RespondingInteraction, {
+          ...payload,
+          ephemeral: true,
+        });
+      }
+      return;
+    }
+
+    const sessionId = this.sessionStore.create({
+      kind: "kill_confirm",
+      userId,
+      guildId,
+      mapping: eligibility.mapping,
+      currentState: eligibility.currentState,
+    });
+
+    const stateLabel = eligibility.currentState ? `\`${eligibility.currentState}\`` : "`unknown`";
+    const embed = new EmbedBuilder()
+      .setColor(0xed4245)
+      .setTitle(`⚠️ Confirm Forceful Server Termination (Kill)`)
+      .setDescription(
+        `Are you sure you want to forcefully **kill** **${eligibility.mapping.serverName}** (\`${eligibility.mapping.pterodactylServerId}\`)?\n\n` +
+          `• **Panel:** ${eligibility.mapping.panelName}\n` +
+          `• **Current State:** ${stateLabel}\n` +
+          `• **Mapping ID:** \`${eligibility.mapping.id}\`\n\n` +
+          `**WARNING:** Forcefully terminating a running server kills the container immediately without graceful shutdown and **may cause world/database corruption or data loss**. Use \`/server stop\` unless the server is unresponsive.`,
+      )
+      .setFooter({ text: "Only confirm if you accept the risk of data loss" });
+
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`srv_kill_confirm:${sessionId}`)
+        .setLabel("Confirm Force Kill")
+        .setStyle(ButtonStyle.Danger),
+      new ButtonBuilder()
+        .setCustomId(`srv_kill_cancel:${sessionId}`)
+        .setLabel("Cancel")
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+    if (useUpdate) {
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        content: "",
+        embeds: [embed],
+        components: [row],
+      });
+    } else {
+      await safeReply(interaction as unknown as RespondingInteraction, {
+        embeds: [embed],
+        components: [row],
+        ephemeral: true,
+      });
+    }
+  }
+
+  public async handleKillActionButton(
+    interaction: ButtonInteraction,
+    params: { sessionId?: string; action: "confirm" | "cancel" },
+  ): Promise<void> {
+    const auth = await this.authorizeInteraction(interaction, "kill");
+    if (!auth.valid) return;
+
+    const sessionId = params.sessionId ?? "";
+    const lookup = this.sessionStore.consume(sessionId, "kill_confirm", auth.userId, auth.guildId);
+
+    if (lookup.status !== "ok") {
+      await this.replySessionInvalid(interaction, lookup.status);
+      return;
+    }
+
+    await safeDeferUpdate(interaction as unknown as RespondingInteraction);
+
+    if (params.action === "cancel") {
+      const embed = new EmbedBuilder()
+        .setColor(0x5865f2)
+        .setTitle("Force Kill Cancelled")
+        .setDescription(
+          `Forceful termination was cancelled for **${lookup.session.mapping.serverName}** (\`${lookup.session.mapping.pterodactylServerId}\`). No power signal was sent.`,
+        )
+        .setTimestamp();
+
+      await safeUpdate(interaction as unknown as RespondingInteraction, {
+        content: "",
+        embeds: [embed],
+        components: [],
+      });
+      return;
+    }
+
+    try {
+      await this.executePowerAndRender(
+        interaction,
+        auth.guildId,
+        lookup.session.mapping,
+        "kill",
+        true,
+        true,
+      );
+    } catch (error) {
+      await this.replyWithSanitizedError(interaction, error, "kill server", {
+        guildId: auth.guildId,
+        useUpdate: true,
+      });
+    }
+  }
+
+  public buildServerStatusEmbed(inspection: ServerInspectionResult): EmbedBuilder {
+    const { mapping, details, observedAt } = inspection;
+    const { server, resources, resourcesUnavailableReason } = details;
+    const unixTs = Math.floor(observedAt.getTime() / 1000);
+
+    const powerStateLabel =
+      !resources && !server.isSuspended && !server.isInstalling && !server.isTransferring
+        ? `⚠️ Unavailable (${this.formatUnavailableReason(resourcesUnavailableReason ?? "daemon_unavailable")})`
+        : this.formatServerStateLabel(server, resources, resourcesUnavailableReason);
+    const suspensionLabel =
+      server.isSuspended || resources?.isSuspended ? "⛔ Suspended" : "✅ Active (Not suspended)";
+    const provisioningLabel = server.isInstalling
+      ? "⚙️ Installing"
+      : server.isTransferring
+        ? "🔄 Transferring"
+        : "✅ Ready";
+
+    let uptimeLabel = "Unavailable";
+    if (resources) {
+      if (resources.missingMetrics?.uptime) {
+        uptimeLabel = "Unknown";
+      } else if (resources.currentState === "offline" || resources.currentState === "stopped") {
+        uptimeLabel = "0s (Offline)";
+      } else {
+        uptimeLabel = formatUptime(resources.uptimeMs);
+      }
+    }
+
+    const color = server.isSuspended
+      ? 0xed4245
+      : !resources
+        ? 0xfee75c
+        : resources.currentState === "running"
+          ? 0x57f287
+          : 0x5865f2;
+
+    const embed = new EmbedBuilder()
+      .setColor(color)
+      .setTitle(`📡 Server Status: ${truncateText(server.name, 90)}`)
+      .addFields(
+        { name: "Server Name", value: truncateText(server.name, 100), inline: true },
+        { name: "Identifier", value: `\`${server.identifier}\``, inline: true },
+        { name: "Associated Panel", value: mapping.panelName, inline: true },
+        { name: "Power State", value: powerStateLabel, inline: true },
+        { name: "Suspension Status", value: suspensionLabel, inline: true },
+        { name: "Lifecycle Status", value: provisioningLabel, inline: true },
+        { name: "Uptime", value: uptimeLabel, inline: true },
+        { name: "Observed", value: `<t:${unixTs}:F> (<t:${unixTs}:R>)`, inline: false },
+      )
+      .setFooter({
+        text: `Observed ${observedAt.toISOString()} • Mapping ID: ${mapping.id}`,
+      })
+      .setTimestamp(observedAt);
+
+    return embed;
+  }
+
+  public buildServerResourcesEmbed(inspection: ServerInspectionResult): EmbedBuilder {
+    const { mapping, details, observedAt } = inspection;
+    const { server, resources, resourcesUnavailableReason } = details;
+    const unixTs = Math.floor(observedAt.getTime() / 1000);
+
+    const stateLabel = this.formatServerStateLabel(server, resources, resourcesUnavailableReason);
+    const cpuLimit = formatConfiguredCpuLimit(server.limits.cpu);
+    const memoryLimit = formatConfiguredMemoryOrDiskLimit(server.limits.memory);
+    const diskLimit = formatConfiguredMemoryOrDiskLimit(server.limits.disk);
+
+    let cpuValue: string;
+    let memoryValue: string;
+    let diskValue: string;
+    let rxValue: string;
+    let txValue: string;
+    let uptimeValue: string;
+
+    if (!resources) {
+      const reason = this.formatUnavailableReason(
+        resourcesUnavailableReason ?? "daemon_unavailable",
+      );
+      const unavail = `Unavailable (${reason})`;
+      cpuValue = `${unavail} • Limit: ${cpuLimit}`;
+      memoryValue = `${unavail} • Limit: ${memoryLimit}`;
+      diskValue = `${unavail} • Limit: ${diskLimit}`;
+      rxValue = unavail;
+      txValue = unavail;
+      uptimeValue = unavail;
+    } else {
+      const missing = resources.missingMetrics;
+      cpuValue = missing?.cpu
+        ? `Unknown / ${cpuLimit}`
+        : `${formatCpu(resources.cpuPercentage)} / ${cpuLimit}`;
+      memoryValue = missing?.memory
+        ? `Unknown / ${memoryLimit}`
+        : formatMemoryUsage(
+            resources.memoryBytes,
+            resources.memoryLimitBytes,
+            resources.isMemoryUnlimited,
+          );
+      diskValue = missing?.disk
+        ? `Unknown / ${diskLimit}`
+        : `${formatBytes(resources.diskBytes)} / ${diskLimit}`;
+      rxValue = missing?.networkRx
+        ? "Unknown"
+        : `${formatBytes(resources.networkRxBytes)} (cumulative)`;
+      txValue = missing?.networkTx
+        ? "Unknown"
+        : `${formatBytes(resources.networkTxBytes)} (cumulative)`;
+      uptimeValue = missing?.uptime ? "Unknown" : formatUptime(resources.uptimeMs);
+    }
+
+    const embed = new EmbedBuilder()
+      .setColor(resources?.currentState === "running" ? 0x57f287 : 0x5865f2)
+      .setTitle(`📊 Server Resources: ${truncateText(server.name, 90)}`)
+      .setDescription(
+        `Panel: **${mapping.panelName}** • Identifier: \`${server.identifier}\` • State: **${stateLabel}**`,
+      )
+      .addFields(
+        { name: "CPU Usage / Limit", value: cpuValue, inline: true },
+        { name: "Memory Usage / Limit", value: memoryValue, inline: true },
+        { name: "Disk Usage / Limit", value: diskValue, inline: true },
+        { name: "Network RX (Cumulative)", value: rxValue, inline: true },
+        { name: "Network TX (Cumulative)", value: txValue, inline: true },
+        { name: "Uptime", value: uptimeValue, inline: true },
+        { name: "Observed", value: `<t:${unixTs}:F> (<t:${unixTs}:R>)`, inline: false },
+      )
+      .setFooter({
+        text: `Cumulative network counters • Subject to upstream caching • ${observedAt.toISOString()}`,
+      })
+      .setTimestamp(observedAt);
+
+    return embed;
+  }
+
+  public buildPowerActionPayload(result: PowerActionResult): {
+    content?: string;
+    embeds?: EmbedBuilder[];
+  } {
+    if (result.outcome === "accepted") {
+      const embed = new EmbedBuilder()
+        .setColor(0x57f287)
+        .setTitle(`⚡ Power Signal Accepted: ${result.signal.toUpperCase()}`)
+        .setDescription(result.message)
+        .addFields(
+          { name: "Server", value: truncateText(result.mapping.serverName, 100), inline: true },
+          { name: "Identifier", value: `\`${result.mapping.pterodactylServerId}\``, inline: true },
+          { name: "Panel", value: result.mapping.panelName, inline: true },
+          {
+            name: "Delivery Status",
+            value: "Accepted by panel (verify live state with `/server status`)",
+            inline: false,
+          },
+        )
+        .setTimestamp();
+      return { embeds: [embed] };
+    }
+
+    if (result.outcome === "uncertain") {
+      const embed = new EmbedBuilder()
+        .setColor(0xfee75c)
+        .setTitle(`⚠️ Uncertain Operation Outcome: ${result.signal.toUpperCase()}`)
+        .setDescription(result.message)
+        .addFields(
+          { name: "Server", value: truncateText(result.mapping.serverName, 100), inline: true },
+          { name: "Panel", value: result.mapping.panelName, inline: true },
+          {
+            name: "Automatic Retry",
+            value: "Disabled (unsafe requests are not retried automatically)",
+            inline: false,
+          },
+        )
+        .setTimestamp();
+      return { embeds: [embed] };
+    }
+
+    if (result.outcome === "already_in_state") {
+      return createInfoPayload(result.message, true);
+    }
+
+    return createErrorPayload(`❌ ${result.message}`, true);
+  }
+
   private formatServerStateLabel(
     server: NormalizedServer,
     resources: NormalizedServerDetails["resources"],
     reason: string | null | undefined,
   ): string {
-    if (server.isSuspended) return "⛔ Suspended";
+    if (server.isSuspended || resources?.isSuspended) return "⛔ Suspended";
     if (server.isInstalling) return "⚙️ Installing";
     if (server.isTransferring) return "🔄 Transferring";
     if (resources) {
+      if (resources.missingMetrics?.state) return "❓ Unknown";
       const s = resources.currentState;
       if (s === "running") return "🟢 Running";
       if (s === "starting") return "🟡 Starting";
       if (s === "stopping") return "🟠 Stopping";
       if (s === "offline" || s === "stopped") return "⚫ Offline";
+      if (s === "unknown") return "❓ Unknown";
       return s;
     }
     if (reason) {
@@ -1935,14 +2518,14 @@ export class ServerWorkflowService {
   }
 
   // =========================================================================
-  // Shared Server Picker (for /server unlink and /server info)
+  // Shared Server Picker (reused across unlink, info, status, resources, and power actions)
   // =========================================================================
 
   private async presentServerPicker(
     interaction: ChatInputCommandInteraction,
     userId: string,
     guildId: string,
-    purpose: "unlink" | "info",
+    purpose: ServerPickerPurpose,
     mappings: ServerMappingWithPanel[],
     promptText?: string,
   ): Promise<void> {
@@ -1975,14 +2558,11 @@ export class ServerWorkflowService {
     const start = page * PICKER_PAGE_SIZE;
     const pageItems = session.mappings.slice(start, start + PICKER_PAGE_SIZE);
 
-    const actionPrefix = session.purpose === "unlink" ? "srv_unlink" : "srv_info";
+    const actionPrefix = `srv_${session.purpose}`;
+    const promptMeta = PICKER_PROMPT_MAP[session.purpose];
     const selectMenu = new StringSelectMenuBuilder()
       .setCustomId(`${actionPrefix}_pick:${sessionId}`)
-      .setPlaceholder(
-        session.purpose === "unlink"
-          ? "Select a linked server to unlink..."
-          : "Select a linked server to inspect...",
-      )
+      .setPlaceholder(promptMeta.placeholder)
       .addOptions(
         pageItems.map((m) =>
           new StringSelectMenuOptionBuilder()
@@ -2009,22 +2589,17 @@ export class ServerWorkflowService {
       );
     }
 
-    const defaultMsg =
-      session.purpose === "unlink"
-        ? "Select a linked server to unlink:"
-        : "Select a linked server to inspect:";
-
     return {
-      content: `${customPrompt ?? defaultMsg} (Page ${page + 1}/${totalPages})`,
+      content: `${customPrompt ?? promptMeta.prompt} (Page ${page + 1}/${totalPages})`,
       components,
     };
   }
 
   public async handleServerPickSelect(
     interaction: StringSelectMenuInteraction,
-    params: { sessionId?: string; purpose: "unlink" | "info" },
+    params: { sessionId?: string; purpose: ServerPickerPurpose },
   ): Promise<void> {
-    const action: ServerPermissionAction = params.purpose === "unlink" ? "manage" : "view";
+    const action = PICKER_ACTION_MAP[params.purpose];
     const auth = await this.authorizeInteraction(interaction, action);
     if (!auth.valid) return;
 
@@ -2055,16 +2630,45 @@ export class ServerWorkflowService {
         selectedFromSession.id,
       );
 
-      if (params.purpose === "unlink") {
-        await this.presentUnlinkConfirmation(
-          interaction,
-          auth.userId,
-          auth.guildId,
-          verifiedMapping,
-          true,
-        );
-      } else {
-        await this.fetchAndRenderServerInfo(interaction, auth.guildId, verifiedMapping, true);
+      switch (params.purpose) {
+        case "unlink":
+          await this.presentUnlinkConfirmation(
+            interaction,
+            auth.userId,
+            auth.guildId,
+            verifiedMapping,
+            true,
+          );
+          break;
+        case "info":
+          await this.fetchAndRenderServerInfo(interaction, auth.guildId, verifiedMapping, true);
+          break;
+        case "status":
+          await this.executeStatusAndRender(interaction, auth.guildId, verifiedMapping, true);
+          break;
+        case "resources":
+          await this.executeResourcesAndRender(interaction, auth.guildId, verifiedMapping, true);
+          break;
+        case "kill":
+          await this.prepareKillConfirmation(
+            interaction,
+            auth.userId,
+            auth.guildId,
+            verifiedMapping,
+            true,
+          );
+          break;
+        case "start":
+        case "stop":
+        case "restart":
+          await this.executePowerAndRender(
+            interaction,
+            auth.guildId,
+            verifiedMapping,
+            params.purpose,
+            true,
+          );
+          break;
       }
     } catch (error) {
       await this.replyWithSanitizedError(interaction, error, `process ${params.purpose}`, {
@@ -2076,9 +2680,9 @@ export class ServerWorkflowService {
 
   public async handleServerPickerPageButton(
     interaction: ButtonInteraction,
-    params: { sessionId?: string; dir?: string; purpose: "unlink" | "info" },
+    params: { sessionId?: string; dir?: string; purpose: ServerPickerPurpose },
   ): Promise<void> {
-    const action: ServerPermissionAction = params.purpose === "unlink" ? "manage" : "view";
+    const action = PICKER_ACTION_MAP[params.purpose];
     const auth = await this.authorizeInteraction(interaction, action);
     if (!auth.valid) return;
 
@@ -2406,22 +3010,30 @@ export function registerServerInteractions(
   });
 
   dispatcher.registerSelectMenu({
-    customId: /^srv_unlink_pick:(?<sessionId>[a-f0-9]+)$/,
-    execute: (interaction, params) =>
-      workflowService.handleServerPickSelect(interaction as StringSelectMenuInteraction, {
+    customId:
+      /^srv_(?<purpose>unlink|info|status|resources|start|stop|restart|kill)_pick:(?<sessionId>[a-f0-9]+)$/,
+    execute: (interaction, params) => {
+      const purpose = params?.purpose as ServerPickerPurpose | undefined;
+      if (!purpose || !(purpose in PICKER_ACTION_MAP)) return Promise.resolve();
+      return workflowService.handleServerPickSelect(interaction as StringSelectMenuInteraction, {
         sessionId: params?.sessionId,
-        purpose: "unlink",
-      }),
+        purpose,
+      });
+    },
   });
 
   dispatcher.registerButton({
-    customId: /^srv_unlink_page:(?<sessionId>[a-f0-9]+):(?<dir>prev|next)$/,
-    execute: (interaction, params) =>
-      workflowService.handleServerPickerPageButton(interaction, {
+    customId:
+      /^srv_(?<purpose>unlink|info|status|resources|start|stop|restart|kill)_page:(?<sessionId>[a-f0-9]+):(?<dir>prev|next)$/,
+    execute: (interaction, params) => {
+      const purpose = params?.purpose as ServerPickerPurpose | undefined;
+      if (!purpose || !(purpose in PICKER_ACTION_MAP)) return Promise.resolve();
+      return workflowService.handleServerPickerPageButton(interaction, {
         sessionId: params?.sessionId,
         dir: params?.dir,
-        purpose: "unlink",
-      }),
+        purpose,
+      });
+    },
   });
 
   dispatcher.registerButton({
@@ -2442,22 +3054,21 @@ export function registerServerInteractions(
       }),
   });
 
-  dispatcher.registerSelectMenu({
-    customId: /^srv_info_pick:(?<sessionId>[a-f0-9]+)$/,
+  dispatcher.registerButton({
+    customId: /^srv_kill_confirm:(?<sessionId>[a-f0-9]+)$/,
     execute: (interaction, params) =>
-      workflowService.handleServerPickSelect(interaction as StringSelectMenuInteraction, {
+      workflowService.handleKillActionButton(interaction, {
         sessionId: params?.sessionId,
-        purpose: "info",
+        action: "confirm",
       }),
   });
 
   dispatcher.registerButton({
-    customId: /^srv_info_page:(?<sessionId>[a-f0-9]+):(?<dir>prev|next)$/,
+    customId: /^srv_kill_cancel:(?<sessionId>[a-f0-9]+)$/,
     execute: (interaction, params) =>
-      workflowService.handleServerPickerPageButton(interaction, {
+      workflowService.handleKillActionButton(interaction, {
         sessionId: params?.sessionId,
-        dir: params?.dir,
-        purpose: "info",
+        action: "cancel",
       }),
   });
 }

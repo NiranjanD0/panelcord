@@ -11,6 +11,10 @@ import { safeNonNegativeNumber } from "./types/resources.js";
 import { normalizeServer } from "./serverDiscoveryService.js";
 import { PterodactylServerError } from "./errors/index.js";
 
+function isMissingOrMalformedMetric(value: unknown): boolean {
+  return typeof value !== "number" || isNaN(value) || !isFinite(value) || value < 0;
+}
+
 /**
  * Normalizes raw Pterodactyl resource utilization stats into a clean, strongly typed model.
  * If server limits are provided, correlates memory, disk, and CPU limits into bytes and flags.
@@ -20,7 +24,9 @@ export function normalizeServerResources(
   raw: PterodactylResourceStatsAttributes,
   limits?: NormalizedServerLimits,
 ): NormalizedServerResources {
-  const currentState = (raw.current_state || "offline").trim().toLowerCase();
+  const isStateMissing =
+    typeof raw.current_state !== "string" || raw.current_state.trim().length === 0;
+  const currentState = isStateMissing ? "unknown" : raw.current_state.trim().toLowerCase();
   const isSuspended = Boolean(raw.is_suspended);
 
   const memoryBytes = safeNonNegativeNumber(raw.resources.memory_bytes, 0);
@@ -29,6 +35,16 @@ export function normalizeServerResources(
   const networkRxBytes = safeNonNegativeNumber(raw.resources.network_rx_bytes, 0);
   const networkTxBytes = safeNonNegativeNumber(raw.resources.network_tx_bytes, 0);
   const uptimeMs = safeNonNegativeNumber(raw.resources.uptime, 0);
+
+  const missingMetrics = {
+    ...(isStateMissing ? { state: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.memory_bytes) ? { memory: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.cpu_absolute) ? { cpu: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.disk_bytes) ? { disk: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.network_rx_bytes) ? { networkRx: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.network_tx_bytes) ? { networkTx: true } : {}),
+    ...(isMissingOrMalformedMetric(raw.resources.uptime) ? { uptime: true } : {}),
+  };
 
   let memoryLimitBytes: number | null = null;
   let isMemoryUnlimited = false;
@@ -67,6 +83,7 @@ export function normalizeServerResources(
     networkRxBytes,
     networkTxBytes,
     uptimeMs,
+    ...(Object.keys(missingMetrics).length > 0 ? { missingMetrics } : {}),
     memoryLimitBytes,
     diskLimitBytes,
     isMemoryUnlimited,

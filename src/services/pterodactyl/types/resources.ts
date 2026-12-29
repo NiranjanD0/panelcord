@@ -39,6 +39,19 @@ export interface NormalizedServerResources {
   networkTxBytes: number;
   uptimeMs: number;
   /**
+   * Indicates individual raw metric fields that were missing or malformed in the upstream response,
+   * distinguishing true zero measurements from absent/unknown telemetry.
+   */
+  missingMetrics?: {
+    memory?: boolean;
+    cpu?: boolean;
+    disk?: boolean;
+    networkRx?: boolean;
+    networkTx?: boolean;
+    uptime?: boolean;
+    state?: boolean;
+  };
+  /**
    * Configured memory limit in bytes.
    * null indicates explicitly unlimited memory (0 limit in Pterodactyl) or that limit was not available.
    * Use `isMemoryUnlimited` to determine if memory is intentionally unlimited.

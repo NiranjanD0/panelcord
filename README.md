@@ -48,6 +48,12 @@ _For details on the decision to use modular vanilla `discord.js` over opinionate
   - `/server link [panel] [mode]`: Links all accessible or interactively selected servers across pages with confirmation.
   - `/server unlink [server]`: Unlinks a mapped server after explicit confirmation without deleting the Pterodactyl server.
   - `/server info [server]`: Displays server metadata, status, node, configured resource limits, and live metrics.
+  - `/server status [server]`: Displays live operational state, suspension, installation/transfer status, and uptime snapshot.
+  - `/server resources [server]`: Displays CPU, memory, disk, cumulative network RX/TX counters, uptime, and limits.
+  - `/server start [server]`: Submits a start power signal with state eligibility verification.
+  - `/server stop [server]`: Requests graceful shutdown without escalating to forceful kill.
+  - `/server restart [server]`: Submits a single restart power signal directly.
+  - `/server kill [server]`: Forcefully terminates an unresponsive server after explicit button confirmation.
 - **Structured Logging**: Uses `pino` with pretty-printing in development and automatic credential redaction (tokens, passwords, database URLs).
 - **Graceful Shutdown**: Handles `SIGINT` and `SIGTERM` signals, ensuring clean Discord gateway disconnection and database connection pool termination.
 - **Environment Validation**: Validates all configuration at runtime using `zod` to prevent silent misconfigurations.

@@ -55,5 +55,11 @@ describe("Slash Commands", () => {
     expect(subcommands).toContain("link");
     expect(subcommands).toContain("unlink");
     expect(subcommands).toContain("info");
+    expect(subcommands).toContain("status");
+    expect(subcommands).toContain("resources");
+    expect(subcommands).toContain("start");
+    expect(subcommands).toContain("stop");
+    expect(subcommands).toContain("restart");
+    expect(subcommands).toContain("kill");
   });
 });

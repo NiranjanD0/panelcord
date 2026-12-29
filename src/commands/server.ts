@@ -76,6 +76,80 @@ export const serverCommand: Command = {
             .setRequired(false)
             .setAutocomplete(true),
         ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("status")
+        .setDescription("Check live power state and operational status for a linked server")
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to check status for")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("resources")
+        .setDescription(
+          "Inspect CPU, memory, disk, network counters, and uptime for a linked server",
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to inspect resources for")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("start")
+        .setDescription("Start a linked Pterodactyl server")
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to start")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("stop")
+        .setDescription("Gracefully stop a linked Pterodactyl server")
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to stop")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("restart")
+        .setDescription("Restart a linked Pterodactyl server")
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to restart")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("kill")
+        .setDescription("Forcefully terminate a linked Pterodactyl server (requires confirmation)")
+        .addStringOption((opt) =>
+          opt
+            .setName("server")
+            .setDescription("Linked server to kill")
+            .setRequired(false)
+            .setAutocomplete(true),
+        ),
     ),
   category: "Pterodactyl",
   execute: async (interaction) => {
