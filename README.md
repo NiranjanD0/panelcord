@@ -43,6 +43,11 @@ _For details on the decision to use modular vanilla `discord.js` over opinionate
   - `/panel list`: Lists all connected Pterodactyl panels for the server.
   - `/panel status [name]`: Performs a live connectivity and authentication health-check against the panel.
   - `/panel settings [name]`: Inspects security, encryption, and SSRF configuration for a connected panel.
+  - `/server discover [panel]`: Discovers accessible Pterodactyl servers from a connected panel with pagination.
+  - `/server list [panel]`: Displays servers currently linked to the Discord server with optional panel filtering.
+  - `/server link [panel] [mode]`: Links all accessible or interactively selected servers across pages with confirmation.
+  - `/server unlink [server]`: Unlinks a mapped server after explicit confirmation without deleting the Pterodactyl server.
+  - `/server info [server]`: Displays server metadata, status, node, configured resource limits, and live metrics.
 - **Structured Logging**: Uses `pino` with pretty-printing in development and automatic credential redaction (tokens, passwords, database URLs).
 - **Graceful Shutdown**: Handles `SIGINT` and `SIGTERM` signals, ensuring clean Discord gateway disconnection and database connection pool termination.
 - **Environment Validation**: Validates all configuration at runtime using `zod` to prevent silent misconfigurations.

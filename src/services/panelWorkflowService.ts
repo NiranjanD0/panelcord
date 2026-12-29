@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import { PanelCredentialService } from "./pterodactyl/panelCredentialService.js";
 import { PanelConnectionService } from "./pterodactyl/connectionService.js";
+import { serverMappingService, type ServerMappingService } from "./serverMappingService.js";
 import {
   PanelConnectionState,
   type PanelConnectionResult,
@@ -59,6 +60,7 @@ export const connectModalSchema = z.object({
 export interface PanelWorkflowServiceOptions {
   credentialService?: PanelCredentialService;
   connectionService?: PanelConnectionService;
+  mappingService?: ServerMappingService;
 }
 
 /**
@@ -68,11 +70,13 @@ export interface PanelWorkflowServiceOptions {
 export class PanelWorkflowService {
   private readonly credentialService: PanelCredentialService;
   private readonly connectionService: PanelConnectionService;
+  private readonly mappingService?: ServerMappingService;
   private readonly inFlightConnections = new Set<string>();
 
   constructor(options?: PanelWorkflowServiceOptions) {
     this.credentialService = options?.credentialService ?? new PanelCredentialService();
     this.connectionService = options?.connectionService ?? new PanelConnectionService();
+    this.mappingService = options?.mappingService;
   }
 
   private getLockKey(guildId: string, name: string): string {
@@ -318,6 +322,10 @@ export class PanelWorkflowService {
         return;
       }
 
+      const mappingCounts = this.mappingService
+        ? await this.mappingService.countMappingsByPanel(check.guildId).catch(() => null)
+        : null;
+
       const embed = new EmbedBuilder()
         .setColor(0x5865f2)
         .setTitle(`Connected Pterodactyl Panels (${connections.length})`)
@@ -325,9 +333,11 @@ export class PanelWorkflowService {
         .setTimestamp();
 
       for (const conn of connections.slice(0, 25)) {
+        const count = mappingCounts?.get(conn.id);
+        const linkedLabel = count !== undefined ? `${count}` : "0 (mapping not linked)";
         embed.addFields({
           name: `🖥️ ${conn.name}`,
-          value: `• **URL:** ${conn.panelUrl}\n• **Connected:** <t:${Math.floor(conn.createdAt.getTime() / 1000)}:R>\n• **Linked Servers:** 0 (mapping not linked)`,
+          value: `• **URL:** ${conn.panelUrl}\n• **Connected:** <t:${Math.floor(conn.createdAt.getTime() / 1000)}:R>\n• **Linked Servers:** ${linkedLabel}`,
           inline: false,
         });
       }
@@ -541,14 +551,24 @@ export class PanelWorkflowService {
         target = found;
       }
 
+      const linkedServerCount = this.mappingService
+        ? await this.mappingService.countMappingsForPanel(check.guildId, target.id).catch(() => 0)
+        : 0;
+
+      const linkedWarning =
+        linkedServerCount > 0
+          ? `• **Linked Servers:** ${linkedServerCount} linked server mapping(s) on this panel will also be unlinked.\n`
+          : "";
+
       const embed = new EmbedBuilder()
         .setColor(0xfee75c)
         .setTitle("⚠️ Confirm Panel Disconnection")
         .setDescription(
           `Are you sure you want to disconnect panel **${target.name}**?\n\n` +
             `• **Panel URL:** ${target.panelUrl}\n` +
-            `• **Connection ID:** \`${target.id}\`\n\n` +
-            `*This will permanently delete the encrypted credentials for this panel. You will need to re-enter your API key to reconnect.*`,
+            `• **Connection ID:** \`${target.id}\`\n` +
+            `${linkedWarning}\n` +
+            `*This will permanently delete the encrypted credentials for this panel. Your Pterodactyl servers themselves will not be affected, and you will need to re-enter your API key to reconnect.*`,
         )
         .setFooter({ text: "Please confirm or cancel this action" });
 
@@ -622,6 +642,12 @@ export class PanelWorkflowService {
           // Metadata fetch failed or connection already deleted
         }
 
+        const unlinkedServerCount = this.mappingService
+          ? await this.mappingService
+              .countMappingsForPanel(check.guildId, connectionId)
+              .catch(() => 0)
+          : 0;
+
         await this.credentialService.deleteConnection(check.guildId, connectionId);
 
         logger.info(
@@ -630,15 +656,21 @@ export class PanelWorkflowService {
             connectionId,
             userId: interaction.user.id,
             panelName,
+            unlinkedServerCount,
           },
           "Panel connection deleted by user",
         );
+
+        const unlinkSummary =
+          unlinkedServerCount > 0
+            ? ` and unlinked **${unlinkedServerCount}** associated server mapping(s)`
+            : "";
 
         const embed = new EmbedBuilder()
           .setColor(0x57f287)
           .setTitle("✅ Panel Disconnected")
           .setDescription(
-            `Successfully disconnected panel **${panelName}** and removed stored credentials.`,
+            `Successfully disconnected panel **${panelName}**${unlinkSummary} and removed stored credentials.`,
           )
           .setTimestamp();
 
@@ -765,7 +797,9 @@ export class PanelWorkflowService {
   }
 }
 
-export const panelWorkflowService = new PanelWorkflowService();
+export const panelWorkflowService = new PanelWorkflowService({
+  mappingService: serverMappingService,
+});
 
 /**
  * Registers modal and button handlers for the panel connection workflow.

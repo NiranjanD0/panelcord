@@ -23,10 +23,31 @@ model PanelConnection {
   createdAt            DateTime @default(now()) @map("created_at")
   updatedAt            DateTime @updatedAt @map("updated_at")
 
-  // Future Server Mapping compatibility:
-  // serverMappings ServerMapping[]
+  serverMappings ServerMapping[]
 
   @@unique([guildId, name])
   @@index([guildId])
   @@map("panel_connections")
+}
+
+/// Represents a persistent mapping between a Pterodactyl server and a Discord guild,
+/// linked through a guild-owned PanelConnection without duplicating credentials.
+model ServerMapping {
+  id                  String   @id @default(uuid())
+  guildId             String   @map("guild_id")
+  panelConnectionId   String   @map("panel_connection_id")
+  pterodactylServerId String   @map("pterodactyl_server_id")
+  pterodactylUuid     String   @map("pterodactyl_uuid")
+  serverName          String   @map("server_name")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  panelConnection PanelConnection @relation(fields: [panelConnectionId], references: [id], onDelete: Cascade)
+
+  @@unique([panelConnectionId, pterodactylServerId])
+  @@unique([panelConnectionId, pterodactylUuid])
+  @@index([guildId])
+  @@index([panelConnectionId])
+  @@index([guildId, serverName])
+  @@map("server_mappings")
 }

@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-30
+
+### Added
+
+- **Persistent Server Mappings (`prisma/schema.prisma`, `prisma/migrations/20261230020000_add_server_mappings/migration.sql`)**:
+  - Added `ServerMapping` Prisma model storing guild ownership, `panelConnectionId`, `pterodactylServerId`, `pterodactylUuid`, `serverName`, and timestamps without duplicating encrypted credentials.
+  - Enforced database-level uniqueness (`@@unique([panelConnectionId, pterodactylServerId])` and `@@unique([panelConnectionId, pterodactylUuid])`), guild indexes, and `PanelConnection` referential integrity (`onDelete: Cascade`).
+- **Reusable Server Mapping & Selection Infrastructure (`src/services/serverMappingService.ts`, `src/services/pterodactyl/errors/specific.ts`)**:
+  - Implemented `ServerMappingService` providing guild-isolated listing, stable-ID resolution, disambiguated autocomplete search, bulk linking with partial-failure & `P2002` concurrency handling, and safe unlinking.
+  - Added typed errors `ServerMappingNotFoundError`, `AmbiguousServerMappingError`, and `DuplicateServerMappingError`.
+- **Discord Server Discovery & Linking Commands (`src/commands/server.ts`, `src/services/serverWorkflowService.ts`)**:
+  - Implemented `/server discover` reusing `ServerDiscoveryService` with panel autocomplete/select menus and paginated discovery results (no automatic linking).
+  - Implemented `/server link` supporting both Link All Accessible Servers (confirmation with counts) and Select Specific Servers (multi-page Discord select menu preserving selections across pages, review step, confirm, and cancel).
+  - Implemented `/server list` displaying linked servers with panel filtering and pagination.
+  - Implemented `/server unlink` with server autocomplete/disambiguation picker and explicit confirmation without modifying the Pterodactyl server.
+  - Implemented `/server info` displaying live status, node, CPU/Memory/Disk/Feature limits (accurately distinguishing Unlimited `0`, Unavailable, and Unknown values) while omitting sensitive SFTP/credential data.
+  - Added `BoundedSessionStore` enforcing TTL expiration, bounded memory eviction, single-use confirmation consumption, and user+guild ownership checks.
+- **Panel Workflow Integration (`src/services/panelWorkflowService.ts`)**:
+  - Integrated `ServerMappingService` into `/panel list` (linked server counts) and `/panel disconnect` (explicit warning before disconnecting panels that have linked server mappings).
+
 ## [0.9.1] - 2026-11-13
 
 ### Fixed

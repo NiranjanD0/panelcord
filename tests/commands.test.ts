@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { commands, pingCommand, aboutCommand, panelCommand } from "../src/commands/index.js";
+import {
+  commands,
+  pingCommand,
+  aboutCommand,
+  panelCommand,
+  serverCommand,
+} from "../src/commands/index.js";
 
 describe("Slash Commands", () => {
-  it("registers ping, about, and panel commands", () => {
+  it("registers ping, about, panel, and server commands", () => {
     expect(commands).toContain(pingCommand);
     expect(commands).toContain(aboutCommand);
     expect(commands).toContain(panelCommand);
+    expect(commands).toContain(serverCommand);
   });
 
   it("ensures ping command structure is valid", () => {
@@ -33,5 +40,20 @@ describe("Slash Commands", () => {
     expect(subcommands).toContain("list");
     expect(subcommands).toContain("status");
     expect(subcommands).toContain("settings");
+  });
+
+  it("ensures server command structure is valid with subcommands", () => {
+    expect(serverCommand.data.name).toBe("server");
+    expect(typeof serverCommand.data.description).toBe("string");
+    expect(typeof serverCommand.execute).toBe("function");
+    expect(typeof serverCommand.autocomplete).toBe("function");
+
+    const json = serverCommand.data.toJSON();
+    const subcommands = json.options?.map((opt) => opt.name) ?? [];
+    expect(subcommands).toContain("discover");
+    expect(subcommands).toContain("list");
+    expect(subcommands).toContain("link");
+    expect(subcommands).toContain("unlink");
+    expect(subcommands).toContain("info");
   });
 });

@@ -277,3 +277,47 @@ export class DuplicateConnectionNameError extends PterodactylError {
     this.name = "DuplicateConnectionNameError";
   }
 }
+
+export class ServerMappingNotFoundError extends PterodactylError {
+  constructor(serverQuery: string, guildId: string) {
+    super(`Server mapping "${serverQuery}" was not found for guild "${guildId}".`, {
+      isRetryable: false,
+    });
+    this.name = "ServerMappingNotFoundError";
+  }
+}
+
+export class AmbiguousServerMappingError extends PterodactylError {
+  public readonly matches: Array<{
+    id: string;
+    serverName: string;
+    pterodactylServerId: string;
+    panelName: string;
+  }>;
+
+  constructor(
+    serverQuery: string,
+    matches: Array<{
+      id: string;
+      serverName: string;
+      pterodactylServerId: string;
+      panelName: string;
+    }>,
+  ) {
+    super(`Multiple linked servers match "${serverQuery}". Please select a specific server.`, {
+      isRetryable: false,
+    });
+    this.name = "AmbiguousServerMappingError";
+    this.matches = matches;
+  }
+}
+
+export class DuplicateServerMappingError extends PterodactylError {
+  constructor(pterodactylServerId: string, panelConnectionId: string) {
+    super(
+      `Server "${pterodactylServerId}" is already linked for panel connection "${panelConnectionId}".`,
+      { isRetryable: false },
+    );
+    this.name = "DuplicateServerMappingError";
+  }
+}
