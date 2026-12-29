@@ -25,6 +25,7 @@ model PanelConnection {
 
   serverMappings ServerMapping[]
 
+  @@unique([id, guildId])
   @@unique([guildId, name])
   @@index([guildId])
   @@map("panel_connections")
@@ -42,7 +43,7 @@ model ServerMapping {
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
-  panelConnection PanelConnection @relation(fields: [panelConnectionId], references: [id], onDelete: Cascade)
+  panelConnection PanelConnection @relation(fields: [panelConnectionId, guildId], references: [id, guildId], onDelete: Cascade)
 
   @@unique([panelConnectionId, pterodactylServerId])
   @@unique([panelConnectionId, pterodactylUuid])

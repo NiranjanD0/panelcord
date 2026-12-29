@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-30
+
+### Fixed
+
+- **Database Tenant Composite Foreign Key (`prisma/schema.prisma`, `prisma/migrations/20261230020000_add_server_mappings/migration.sql`)**:
+  - Enforced composite unique key `@@unique([id, guildId])` on `PanelConnection` and composite foreign key `(panel_connection_id, guild_id) -> panel_connections(id, guild_id)` on `ServerMapping` so database constraints prevent cross-guild server mappings at the PostgreSQL layer.
+- **Prisma Constraint Violation Accuracy (`src/services/serverMappingService.ts`)**:
+  - Hardened `linkServers` to verify concurrent `(panelConnectionId, pterodactylServerId)` collisions before classifying `P2002` as `skipped` (preventing UUID conflicts from being masked), tracked in-batch UUID duplicates, and mapped `P2003` foreign-key failures during concurrent panel disconnects to `PanelConnectionNotFoundError`.
+- **Simultaneous Session Click Isolation (`src/services/serverWorkflowService.ts`)**:
+  - Updated `BoundedSessionStore.consume` to mark consumed sessions (`already_consumed`) so simultaneous confirmation and cancellation clicks return an ephemeral notice rather than clearing or overwriting an active linking message.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

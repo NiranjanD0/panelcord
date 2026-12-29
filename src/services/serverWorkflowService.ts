@@ -71,6 +71,7 @@ interface BaseSession {
   userId: string;
   guildId: string;
   expiresAt: number;
+  consumed?: boolean;
 }
 
 interface DiscoverPanelPickerSession extends BaseSession {
@@ -133,7 +134,13 @@ type WorkflowSession =
   | ServerPickerSession
   | UnlinkConfirmSession;
 
-type OmitSessionMeta<T> = T extends BaseSession ? Omit<T, "expiresAt"> : never;
+type OmitSessionMeta<T> = T extends BaseSession ? Omit<T, "expiresAt" | "consumed"> : never;
+
+export type SessionLookupResult<K extends WorkflowSession["kind"]> =
+  | { status: "ok"; session: Extract<WorkflowSession, { kind: K }> }
+  | { status: "expired" }
+  | { status: "already_consumed" }
+  | { status: "unauthorized" };
 
 /**
  * Bounded, TTL-expiring, user+guild-scoped session store preventing memory leaks,
@@ -170,6 +177,7 @@ export class BoundedSessionStore {
     const entry = {
       ...data,
       expiresAt: Date.now() + this.ttlMs,
+      consumed: false,
     } as WorkflowSession;
 
     this.sessions.set(sessionId, entry);
@@ -181,10 +189,7 @@ export class BoundedSessionStore {
     expectedKind: K,
     userId: string,
     guildId: string,
-  ):
-    | { status: "ok"; session: Extract<WorkflowSession, { kind: K }> }
-    | { status: "expired" }
-    | { status: "unauthorized" } {
+  ): SessionLookupResult<K> {
     const entry = this.sessions.get(sessionId);
     if (!entry) {
       return { status: "expired" };
@@ -203,6 +208,10 @@ export class BoundedSessionStore {
       return { status: "unauthorized" };
     }
 
+    if (entry.consumed) {
+      return { status: "already_consumed" };
+    }
+
     return {
       status: "ok",
       session: entry as Extract<WorkflowSession, { kind: K }>,
@@ -214,13 +223,10 @@ export class BoundedSessionStore {
     expectedKind: K,
     userId: string,
     guildId: string,
-  ):
-    | { status: "ok"; session: Extract<WorkflowSession, { kind: K }> }
-    | { status: "expired" }
-    | { status: "unauthorized" } {
+  ): SessionLookupResult<K> {
     const lookup = this.getForInteraction(sessionId, expectedKind, userId, guildId);
     if (lookup.status === "ok") {
-      this.sessions.delete(sessionId);
+      lookup.session.consumed = true;
     }
     return lookup;
   }
@@ -2220,7 +2226,7 @@ export class ServerWorkflowService {
 
   private async replySessionInvalid(
     interaction: ButtonInteraction | StringSelectMenuInteraction,
-    reason: "expired" | "unauthorized",
+    reason: "expired" | "already_consumed" | "unauthorized",
   ): Promise<void> {
     if (reason === "unauthorized") {
       await safeReply(
@@ -2233,9 +2239,20 @@ export class ServerWorkflowService {
       return;
     }
 
+    if (reason === "already_consumed") {
+      await safeReply(
+        interaction as unknown as RespondingInteraction,
+        createErrorPayload(
+          "⚠️ This action is already being processed or has already been completed.",
+          true,
+        ),
+      );
+      return;
+    }
+
     await safeUpdate(interaction as unknown as RespondingInteraction, {
       ...createErrorPayload(
-        "⚠️ This interactive session has expired or has already been completed. Please run the command again.",
+        "⚠️ This interactive session has expired or is no longer active. Please run the command again.",
         true,
       ),
       embeds: [],

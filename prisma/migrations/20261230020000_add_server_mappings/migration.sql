@@ -1,3 +1,6 @@
+-- CreateIndex
+CREATE UNIQUE INDEX "panel_connections_id_guild_id_key" ON "panel_connections"("id", "guild_id");
+
 -- CreateTable
 CREATE TABLE "server_mappings" (
     "id" TEXT NOT NULL,
@@ -28,4 +31,4 @@ CREATE UNIQUE INDEX "server_mappings_panel_connection_id_pterodactyl_server_id_k
 CREATE UNIQUE INDEX "server_mappings_panel_connection_id_pterodactyl_uuid_key" ON "server_mappings"("panel_connection_id", "pterodactyl_uuid");
 
 -- AddForeignKey
-ALTER TABLE "server_mappings" ADD CONSTRAINT "server_mappings_panel_connection_id_fkey" FOREIGN KEY ("panel_connection_id") REFERENCES "panel_connections"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "server_mappings" ADD CONSTRAINT "server_mappings_panel_connection_id_guild_id_fkey" FOREIGN KEY ("panel_connection_id", "guild_id") REFERENCES "panel_connections"("id", "guild_id") ON DELETE CASCADE ON UPDATE CASCADE;

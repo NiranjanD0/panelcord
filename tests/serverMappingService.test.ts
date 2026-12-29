@@ -174,6 +174,16 @@ describe("ServerMappingService (Phase 03.3)", () => {
           return null;
         }),
         create: vi.fn().mockImplementation(async ({ data }) => {
+          // Enforce composite FK (panel_connection_id, guild_id) -> panel_connections(id, guild_id)
+          const parent = panels.get(data.panelConnectionId);
+          if (!parent || parent.guildId !== data.guildId) {
+            const err = new Error(
+              "Foreign key constraint failed on (panel_connection_id, guild_id)",
+            );
+            (err as unknown as { code: string }).code = "P2003";
+            throw err;
+          }
+
           for (const existing of mappings.values()) {
             if (
               existing.panelConnectionId === data.panelConnectionId &&
@@ -255,6 +265,18 @@ describe("ServerMappingService (Phase 03.3)", () => {
 
   it("handles concurrent duplicate insertion race (P2002) safely as skipped", async () => {
     vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+      // Simulate concurrent transaction committing srv_race right before our insert
+      const now = new Date();
+      mappings.set("concurrent-id", {
+        id: "concurrent-id",
+        guildId: GUILD_A,
+        panelConnectionId: PANEL_A1,
+        pterodactylServerId: "srv_race",
+        pterodactylUuid: "uuid-race",
+        serverName: "RaceServer",
+        createdAt: now,
+        updatedAt: now,
+      });
       const err = new Error("Unique constraint violation");
       (err as unknown as { code: string }).code = "P2002";
       throw err;
@@ -365,5 +387,37 @@ describe("ServerMappingService (Phase 03.3)", () => {
     const remaining = await service.listMappings(GUILD_A);
     expect(remaining).toHaveLength(1);
     expect(remaining[0]!.panelConnectionId).toBe(PANEL_A2);
+  });
+
+  it("distinguishes UUID P2002 conflict from concurrent same-server duplicate without masking", async () => {
+    vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+      const err = new Error("Unique constraint failed on pterodactyl_uuid");
+      (err as unknown as { code: string }).code = "P2002";
+      throw err;
+    });
+    vi.mocked(mockPrisma.serverMapping.findFirst).mockResolvedValueOnce(null);
+
+    const res = await service.linkServers(GUILD_A, PANEL_A1, [
+      { identifier: "srv_new_id", uuid: "uuid-collision", name: "CollidingServer" },
+    ]);
+
+    expect(res.linked).toHaveLength(0);
+    expect(res.skipped).toHaveLength(0);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]!.reason).toContain("Unique constraint conflict");
+  });
+
+  it("throws PanelConnectionNotFoundError cleanly when panel is concurrently deleted mid-link (P2003)", async () => {
+    vi.mocked(mockPrisma.serverMapping.create).mockImplementationOnce(async () => {
+      const err = new Error("Foreign key constraint failed");
+      (err as unknown as { code: string }).code = "P2003";
+      throw err;
+    });
+
+    await expect(
+      service.linkServers(GUILD_A, PANEL_A1, [
+        { identifier: "srv1", uuid: "uuid-1", name: "OrphanRace" },
+      ]),
+    ).rejects.toThrow(PanelConnectionNotFoundError);
   });
 });

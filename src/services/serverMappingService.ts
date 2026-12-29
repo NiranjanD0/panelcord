@@ -293,7 +293,9 @@ export class ServerMappingService {
     });
 
     const existingIdentifierSet = new Set(existingMappings.map((m) => m.pterodactylServerId));
+    const existingUuidSet = new Set(existingMappings.map((m) => m.pterodactylUuid));
     const seenInputIds = new Set<string>();
+    const seenUuids = new Set<string>();
 
     const result: BulkLinkResult = {
       linked: [],
@@ -318,13 +320,31 @@ export class ServerMappingService {
       if (seenInputIds.has(identifier)) {
         continue;
       }
+      if (seenUuids.has(uuid)) {
+        result.failed.push({
+          pterodactylServerId: identifier,
+          serverName: name,
+          reason: "Duplicate server UUID detected with a different identifier.",
+        });
+        continue;
+      }
       seenInputIds.add(identifier);
+      seenUuids.add(uuid);
 
       if (existingIdentifierSet.has(identifier)) {
         result.skipped.push({
           pterodactylServerId: identifier,
           serverName: name,
           reason: "Already linked",
+        });
+        continue;
+      }
+
+      if (existingUuidSet.has(uuid)) {
+        result.failed.push({
+          pterodactylServerId: identifier,
+          serverName: name,
+          reason: "Server UUID is already linked under a different server identifier.",
         });
         continue;
       }
@@ -341,6 +361,7 @@ export class ServerMappingService {
         });
 
         existingIdentifierSet.add(identifier);
+        existingUuidSet.add(uuid);
         result.linked.push(
           this.mapRow({
             ...(created as PrismaServerMappingRow),
@@ -348,13 +369,39 @@ export class ServerMappingService {
           }),
         );
       } catch (error) {
-        if (this.isPrismaUniqueViolation(error)) {
-          existingIdentifierSet.add(identifier);
-          result.skipped.push({
-            pterodactylServerId: identifier,
-            serverName: name,
-            reason: "Already linked (concurrent request)",
-          });
+        if (this.hasPrismaCode(error, "P2003")) {
+          throw new PanelConnectionNotFoundError(validPanelId, validGuildId);
+        }
+
+        if (this.hasPrismaCode(error, "P2002")) {
+          // Verify whether this P2002 represents a genuine concurrent duplicate for this server ID
+          // rather than silently masking an unrelated constraint or UUID mismatch
+          const concurrentExisting = await this.prisma.serverMapping
+            .findFirst({
+              where: {
+                guildId: validGuildId,
+                panelConnectionId: validPanelId,
+                pterodactylServerId: identifier,
+              },
+              select: { id: true, pterodactylUuid: true },
+            })
+            .catch(() => null);
+
+          if (concurrentExisting) {
+            existingIdentifierSet.add(identifier);
+            existingUuidSet.add(concurrentExisting.pterodactylUuid);
+            result.skipped.push({
+              pterodactylServerId: identifier,
+              serverName: name,
+              reason: "Already linked (concurrent request)",
+            });
+          } else {
+            result.failed.push({
+              pterodactylServerId: identifier,
+              serverName: name,
+              reason: "Unique constraint conflict (UUID or mapping conflict with another record).",
+            });
+          }
         } else {
           result.failed.push({
             pterodactylServerId: identifier,
@@ -446,12 +493,12 @@ export class ServerMappingService {
     return value.trim();
   }
 
-  private isPrismaUniqueViolation(error: unknown): boolean {
+  private hasPrismaCode(error: unknown, code: string): boolean {
     return (
       typeof error === "object" &&
       error !== null &&
       "code" in error &&
-      (error as { code: string }).code === "P2002"
+      (error as { code: string }).code === code
     );
   }
 }

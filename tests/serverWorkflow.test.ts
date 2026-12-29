@@ -489,15 +489,16 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
         ]),
       );
 
-      // Replaying same Confirm button must fail safely as expired/completed
+      // Replaying same Confirm button must fail safely with ephemeral already_consumed notice
       const replayBtn = createMockButtonInteraction({ customId: confirmCustomId });
       await workflow.handleLinkConfirmButton(replayBtn, { sessionId });
-      expect(replayBtn.update).toHaveBeenCalledWith(
+      expect(replayBtn.reply).toHaveBeenCalledWith(
         expect.objectContaining({
-          content: expect.stringContaining("expired or has already been completed"),
-          components: [],
+          content: expect.stringContaining("already being processed or has already been completed"),
+          ephemeral: true,
         }),
       );
+      expect(replayBtn.update).not.toHaveBeenCalled();
     });
 
     it("preserves selected servers across multi-page select menu and revalidates before confirming", async () => {
@@ -1130,6 +1131,132 @@ describe("Server Discovery, Linking & Management Workflow (Phase 03.3)", () => {
         expect.objectContaining({
           content: expect.stringContaining("already been removed"),
           components: [],
+        }),
+      );
+    });
+
+    it("handles simultaneous confirm and cancel without clobbering confirm result and cleans up lock on error", async () => {
+      const servers = [makeServer(1)];
+      let releaseDiscovery!: () => void;
+      vi.mocked(mockCredentialService.executeWithClient).mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            releaseDiscovery = () =>
+              res({
+                success: true,
+                servers,
+                totalServers: 1,
+                pagesFetched: 1,
+                totalPages: 1,
+                truncated: false,
+              });
+          }),
+      );
+
+      const sessionId = sessionStore.create({
+        kind: "link_workflow",
+        userId: USER_A,
+        guildId: GUILD_A,
+        panelId: panelA1.id,
+        panelName: panelA1.name,
+        servers,
+        existingIds: new Set(),
+        selectedIds: new Set(["srv0001"]),
+        page: 0,
+        stage: "confirm_all",
+      });
+
+      const confirmBtn = createMockButtonInteraction({
+        customId: `srv_link_confirm:${sessionId}`,
+      });
+      const cancelBtn = createMockButtonInteraction({
+        customId: `srv_link_cancel:${sessionId}`,
+      });
+
+      vi.mocked(mockMappingService.linkServers).mockResolvedValue({
+        linked: [makeMapping("m1", GUILD_A, panelA1, servers[0]!)],
+        skipped: [],
+        failed: [],
+      });
+
+      // Start confirm while slow API discovery is pending, then user simultaneously clicks cancel
+      const confirmPromise = workflow.handleLinkConfirmButton(confirmBtn, { sessionId });
+      await workflow.handleLinkCancelButton(cancelBtn, { sessionId });
+
+      // Cancel must NOT overwrite the live message via update()
+      expect(cancelBtn.update).not.toHaveBeenCalled();
+      expect(cancelBtn.reply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          content: expect.stringContaining("already being processed"),
+          ephemeral: true,
+        }),
+      );
+
+      releaseDiscovery();
+      await confirmPromise;
+      expect(confirmBtn.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: [
+            expect.objectContaining({
+              data: expect.objectContaining({ title: "✅ Server Linking Complete — EU-Panel" }),
+            }),
+          ],
+        }),
+      );
+
+      // Now simulate an exception inside confirm; lock MUST be released afterward
+      const sErr = sessionStore.create({
+        kind: "link_workflow",
+        userId: USER_A,
+        guildId: GUILD_A,
+        panelId: panelA1.id,
+        panelName: panelA1.name,
+        servers,
+        existingIds: new Set(),
+        selectedIds: new Set(["srv0001"]),
+        page: 0,
+        stage: "confirm_all",
+      });
+      vi.mocked(mockCredentialService.executeWithClient).mockRejectedValueOnce(
+        new PterodactylTimeoutError("Timeout during confirm"),
+      );
+      const errBtn = createMockButtonInteraction({ customId: `srv_link_confirm:${sErr}` });
+      await workflow.handleLinkConfirmButton(errBtn, { sessionId: sErr });
+
+      // Subsequent attempt must NOT be blocked by a leaked lock
+      const sRetry = sessionStore.create({
+        kind: "link_workflow",
+        userId: USER_A,
+        guildId: GUILD_A,
+        panelId: panelA1.id,
+        panelName: panelA1.name,
+        servers,
+        existingIds: new Set(),
+        selectedIds: new Set(["srv0001"]),
+        page: 0,
+        stage: "confirm_all",
+      });
+      vi.spyOn(ServerDiscoveryService, "discoverServers").mockResolvedValue({
+        success: true,
+        servers,
+        totalServers: 1,
+        pagesFetched: 1,
+        totalPages: 1,
+        truncated: false,
+      });
+      vi.mocked(mockCredentialService.executeWithClient).mockImplementationOnce(
+        async (_g, _p, fn) => fn({} as unknown as PterodactylClient),
+      );
+
+      const retryBtn = createMockButtonInteraction({ customId: `srv_link_confirm:${sRetry}` });
+      await workflow.handleLinkConfirmButton(retryBtn, { sessionId: sRetry });
+      expect(retryBtn.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({
+          embeds: [
+            expect.objectContaining({
+              data: expect.objectContaining({ title: "✅ Server Linking Complete — EU-Panel" }),
+            }),
+          ],
         }),
       );
     });
